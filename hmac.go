@@ -56,7 +56,7 @@ type KeyedHash interface {
 type hmacImplementation struct {
 	session         *pkcs11Session
 	key             *SecretKey
-	mechDescription *pkcs11.Mechanism
+	mechDescription pkcs11.Mechanism
 	result          []byte
 	size            int
 	blockSize       int
@@ -158,7 +158,7 @@ func (key *SecretKey) NewHMAC(mech int, length int) (hash.Hash, error) {
 		}
 		hi.size = length
 	}
-	hi.mechDescription = pkcs11.NewMechanism(uint(mech), params)
+	hi.mechDescription = *pkcs11.NewMechanism(uint(mech), params)
 	return &hi, nil
 }
 
@@ -176,7 +176,7 @@ func (hi *hmacImplementation) start() error {
 	if err != nil {
 		return err
 	}
-	if err := session.ctx.SignInit(session.handle, hi.mechDescription, hi.key.handle); err != nil {
+	if err := session.ctx.SignInit(session.handle, &hi.mechDescription, hi.key.handle); err != nil {
 		hi.key.context.putSession(session, err)
 		return err
 	}

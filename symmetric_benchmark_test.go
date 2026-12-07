@@ -71,21 +71,39 @@ func BenchmarkSymmetricOperations(b *testing.B) {
 		require.NoError(b, err)
 		b.Cleanup(func() { require.NoError(b, key.Delete()) })
 
-		b.ReportAllocs()
-		b.SetBytes(int64(len(payload)))
-		for b.Loop() {
-			mac, err := key.NewHMAC(pkcs11.CKM_SHA256_HMAC, 0)
-			if err != nil {
-				b.Fatal(err)
+		for _, reset := range []bool{false, true} {
+			name := "New"
+			if reset {
+				name = "Reset"
 			}
 
-			if _, err := mac.Write(payload); err != nil {
-				b.Fatal(err)
-			}
+			b.Run(name, func(b *testing.B) {
+				mac, err := key.NewHMAC(pkcs11.CKM_SHA256_HMAC, 0)
+				require.NoError(b, err)
 
-			if output := mac.Sum(nil); len(output) != 32 {
-				b.Fatalf("HMAC length = %d, want 32", len(output))
-			}
+				b.ReportAllocs()
+				b.SetBytes(int64(len(payload)))
+				for b.Loop() {
+					if !reset {
+						mac, err = key.NewHMAC(pkcs11.CKM_SHA256_HMAC, 0)
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+
+					if _, err := mac.Write(payload); err != nil {
+						b.Fatal(err)
+					}
+
+					if output := mac.Sum(nil); len(output) != 32 {
+						b.Fatalf("HMAC length = %d, want 32", len(output))
+					}
+
+					if reset {
+						mac.Reset()
+					}
+				}
+			})
 		}
 	})
 }

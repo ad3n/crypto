@@ -225,6 +225,8 @@ func testHmac(t *testing.T, ctx *Context, keyLabel string, keytype int, mech int
 			r1 := h1.Sum([]byte{})
 			r2 := h1.Sum([]byte{})
 			require.Equal(t, r1, r2)
+			r1[0] ^= 1
+			require.Equal(t, r2, h1.Sum(nil))
 
 			// 0-length is special
 			n, err = h1.Write([]byte{})
@@ -333,6 +335,37 @@ func TestNewHMACRejectsInvalidLength(t *testing.T) {
 		_, err := key.NewHMAC(c.mech, c.length)
 		require.ErrorIs(t, err, errInvalidMACLength, "mechanism %#x, length %d", c.mech, c.length)
 	}
+}
+
+func TestNewHMACSHA256Allocations(t *testing.T) {
+	key := &SecretKey{}
+	var mac hash.Hash
+	allocations := testing.AllocsPerRun(100, func() {
+		var err error
+		mac, err = key.NewHMAC(pkcs11.CKM_SHA256_HMAC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	require.Equal(t, 32, mac.Size())
+	require.Equal(t, 64, mac.BlockSize())
+	require.LessOrEqual(t, allocations, float64(1))
+}
+
+func TestHMACGeneralParametersOwnedByInstance(t *testing.T) {
+	key := &SecretKey{}
+	first, err := key.NewHMAC(pkcs11.CKM_SHA256_HMAC_GENERAL, 16)
+	require.NoError(t, err)
+	second, err := key.NewHMAC(pkcs11.CKM_SHA256_HMAC_GENERAL, 32)
+	require.NoError(t, err)
+	first.Reset()
+
+	require.Equal(t, 16, first.Size())
+	require.Equal(t, 32, second.Size())
+	firstParams := first.(*hmacImplementation).mechDescription.Parameter
+	secondParams := second.(*hmacImplementation).mechDescription.Parameter
+	require.Equal(t, uint(16), pkcs11.BytesToULong(firstParams))
+	require.Equal(t, uint(32), pkcs11.BytesToULong(secondParams))
 }
 
 func TestHmacResetAfterDeadOperationDoesNotPanic(t *testing.T) {
