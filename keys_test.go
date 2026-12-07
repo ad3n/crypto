@@ -9,7 +9,7 @@ import (
 	"crypto/rsa"
 	"testing"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -118,16 +118,11 @@ func TestFindingKeysWithAttributes(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, keys, 2)
 
-		// The singular API must preserve the old contract of returning one of
-		// the same matches without mutating the caller's attribute set.
-		first, err := ctx.FindKeyWithAttributes(attrs)
-		require.NoError(t, err)
-		require.NotNil(t, first)
-		require.NotContains(t, attrs, CkaClass)
-		require.True(t,
-			first.handle == keys[0].handle || first.handle == keys[1].handle,
-			"singular lookup returned a key outside the plural result set",
-		)
+		original := attrs.Copy()
+		found, err := ctx.FindKeyWithAttributes(attrs)
+		require.ErrorIs(t, err, errAmbiguousKey)
+		require.Nil(t, found)
+		require.Equal(t, original, attrs)
 
 		attrs = NewAttributeSet()
 		err = attrs.Set(pkcs11.CKA_VALUE_LEN, 16)

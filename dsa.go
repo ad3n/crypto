@@ -12,7 +12,7 @@ import (
 	"io"
 	"math/big"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 )
 
 // pkcs11PrivateKeyDSA contains a reference to a loaded PKCS#11 DSA private key object.
@@ -174,7 +174,7 @@ func (c *Context) GenerateDSAKeyPairWithAttributes(public, private AttributeSet,
 	}
 
 	var k Signer
-	err := c.withSession(func(session *pkcs11Session) error {
+	err := c.withObjectSession([]AttributeSet{public, private}, func(session *pkcs11Session) error {
 		p := params.P.Bytes()
 		q := params.Q.Bytes()
 		g := params.G.Bytes()

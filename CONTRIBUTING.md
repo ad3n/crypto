@@ -108,7 +108,7 @@ New files carry the same SPDX header the existing sources use:
 ```
 
 If your contribution pulls in a new third-party dependency, say so explicitly in the pull request:
-dependencies need a license review, an entry in [`NOTICES.md`](./NOTICES.md) (`make notices`) and a
+dependencies need a license review, an entry in [`NOTICE.md`](./NOTICE.md) (`make notices`) and a
 refreshed SBOM (`make sbom`).
 
 ## Reporting a security vulnerability
@@ -133,7 +133,7 @@ actually shorten the diagnosis are:
 
 ## Development environment
 
-- **Go** — the version in [`.go-version`](./.go-version) (currently 1.27.3). CI builds against it;
+- **Go** — the version in [`.go-version`](./.go-version) (currently 1.27.4). CI builds against it;
   older toolchains may work but aren't tested.
 - **A PKCS#11 token** — optional for a first build, required for meaningful test coverage. See
   [Testing against a token](#testing-against-a-token).
@@ -163,7 +163,7 @@ predictor of a green pull request:
 | `make lint` | `golangci-lint run ./...` against [`.golangci.yml`](./.golangci.yml) | `lint.yml` |
 | `make lint-fix` | the same, auto-fixing what can be fixed mechanically | — |
 | `make govulncheck` | reachability-aware vulnerability scan | `govulncheck.yml` |
-| `make notices` | regenerates [`NOTICES.md`](./NOTICES.md) | — |
+| `make notices` | regenerates [`NOTICE.md`](./NOTICE.md) | — |
 | `make sbom` | regenerates the CycloneDX SBOM | `release.yml` |
 
 CodeQL, native GitHub secret scanning, dependency review and the OpenSSF Scorecard gate also run

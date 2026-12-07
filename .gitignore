@@ -6,6 +6,10 @@ demo/demo
 .vscode/
 
 
+# Go Workspaces
+go.work
+go.work.sum
+
 # Local test environment: holds a module path and a PIN. Copy .env.template to
 # .env and edit that; only the template is tracked.
 .env
@@ -13,8 +17,11 @@ demo/demo
 # local override files of any kind, e.g. crypto11.config.json.local
 *.local
 
-# scratch file `make notices` writes before atomically replacing NOTICES.md
-NOTICES.md.tmp
+# scratch files `make notices` writes before atomically replacing NOTICE.md
+NOTICE.md.tmp
+NOTICE.md.all.tmp
+NOTICE.md.test.tmp
+NOTICE.md.new
 
 # locally generated SBOMs and release artifacts (`make sbom`, release assets)
 *.cdx.json

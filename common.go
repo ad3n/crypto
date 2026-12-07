@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"math/big"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 )
 
 // CK_ULONG conversions live in the pkcs11-go binding, as pkcs11.ULongToBytes
@@ -61,7 +61,7 @@ func (c *Context) dsaGeneric(key pkcs11.ObjectHandle, mechanism uint, digest []b
 		if err = c.ctx.SignInit(session.handle, mech, key); err != nil {
 			return err
 		}
-		sigBytes, err = c.ctx.Sign(session.handle, digest)
+		sigBytes, err = opResult(c.ctx.Sign(session.handle, digest))
 		return err
 	})
 	if err != nil {

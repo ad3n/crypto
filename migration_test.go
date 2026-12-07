@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"testing"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMigratedLookupOwnershipAndCleanup(t *testing.T) {
 	ctx := testContext(t)
 	label := randomBytes()
+	firstID := []byte(fmt.Sprintf("migration-%x-0", label))
 	for i := range 3 {
 		key, err := ctx.GenerateSecretKeyWithLabel([]byte(fmt.Sprintf("migration-%x-%d", label, i)), label, 128, CipherAES)
 		require.NoError(t, err)
@@ -24,8 +25,8 @@ func TestMigratedLookupOwnershipAndCleanup(t *testing.T) {
 	original := attributes.Copy()
 	for range 3 {
 		key, err := ctx.FindKeyWithAttributes(attributes)
-		require.NoError(t, err)
-		require.NotNil(t, key)
+		require.ErrorIs(t, err, errAmbiguousKey)
+		require.Nil(t, key)
 		all, err := ctx.FindKeysWithAttributes(attributes)
 		require.NoError(t, err)
 		require.Len(t, all, 3)
@@ -51,10 +52,13 @@ func TestMigratedLookupOwnershipAndCleanup(t *testing.T) {
 	require.NoError(t, ctx.withSession(func(session *pkcs11Session) error {
 		return session.ctx.FindObjectsInit(session.handle, nil)
 	}))
-	_, err = ctx.FindKeyWithAttributes(attributes)
+	unique := attributes.Copy()
+	require.NoError(t, unique.Set(CkaId, firstID))
+	_, err = ctx.FindKeyWithAttributes(unique)
 	require.Error(t, err)
-	_, err = ctx.FindKeyWithAttributes(attributes)
+	key, err = ctx.FindKeyWithAttributes(unique)
 	require.NoError(t, err)
+	require.NotNil(t, key)
 	require.Equal(t, original, attributes)
 	require.Zero(t, ctx.PoolStats().InUse)
 }

@@ -2,10 +2,8 @@ module github.com/ad3n/crypto/v2
 
 go 1.25.0
 
-toolchain go1.27.3
-
 require (
-	github.com/ad3n/pkcs11-go v1.2.0-rc4.ad3n.1
+	github.com/eclipse-keypont/pkcs11-go v1.4.0
 	github.com/stretchr/testify v1.12.1
 )
 

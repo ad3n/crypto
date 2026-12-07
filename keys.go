@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"slices"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 )
 
 const maxHandlePerFind = 20
@@ -32,6 +32,41 @@ var errForeignKey = errors.New("key belongs to a different Context")
 // represent. Enumeration functions skip such objects instead of failing, so that a single key of
 // an unknown type (an ML-KEM key pair, say) does not hide every other key on the token.
 var errUnsupportedKeyType = errors.New("unsupported key type")
+
+// errAmbiguousKey is returned by a finder for a single key when more than one key matches. It
+// does not pick one: which object a token lists first says nothing about which is the right one.
+var errAmbiguousKey = errors.New("more than one key matches")
+
+func onlyMatch[T any](result []T, format string, args ...any) (T, error) {
+	var none T
+	switch len(result) {
+	case 0:
+		return none, fmt.Errorf(format+" was not found or is empty", args...)
+	case 1:
+		return result[0], nil
+	default:
+		return none, fmt.Errorf("%w: %s matches %d keys", errAmbiguousKey, fmt.Sprintf(format, args...), len(result))
+	}
+}
+
+// requirePrivateObject adds CKA_PRIVATE = true to the template of a secret or private key
+// lookup, unless the caller's attributes already set CKA_PRIVATE, under the same rule as
+// defaultPrivate applies to the keys crypto11 generates.
+//
+// Only a logged-in user can create a private object, whereas many tokens let any session create
+// public ones without the PIN, secret and private keys included. Without this, a public object
+// carrying the caller's CKA_ID or CKA_LABEL would be taken for the key whenever the real one is
+// absent or listed after it. A Context configured with LoginNotSupported cannot see private
+// objects, so there the requirement would find nothing, and is not added.
+func (c *Context) requirePrivateObject(attributes AttributeSet) error {
+	if !c.defaultPrivate() {
+		return nil
+	}
+	if _, ok := attributes[pkcs11.CKA_PRIVATE]; ok {
+		return nil
+	}
+	return attributes.Set(pkcs11.CKA_PRIVATE, true)
+}
 
 func findKeysWithAttributes(session *pkcs11Session, template []*pkcs11.Attribute) (handles []pkcs11.ObjectHandle, err error) {
 	if err = session.ctx.FindObjectsInit(session.handle, template); err != nil {
@@ -101,6 +136,12 @@ func (c *Context) getKeyPair(session *pkcs11Session, privHandle *pkcs11.ObjectHa
 	keyType = pkcs11.BytesToULong(attributes[2].Value)
 	if len(id) == 0 && len(label) == 0 {
 		return nil, 0, nil, nil, nil, fmt.Errorf("key id or label cannot both be empty")
+	}
+
+	// No Go type to return the key as: skip it before pairing, which would
+	// make a test signature with the key for nothing.
+	if keyType == pkcs11.CKK_ML_DSA && !mldsaSupported {
+		return nil, 0, nil, nil, nil, fmt.Errorf("%w: %X", errUnsupportedKeyType, keyType)
 	}
 
 	// Public key objects with the private key's CKA_ID and CKA_LABEL, then those that share only
@@ -271,6 +312,13 @@ func (c *Context) makeKeyPair(session *pkcs11Session, privHandle *pkcs11.ObjectH
 		result.pubKey = pub
 		return result, certificate, nil
 
+	case pkcs11.CKK_ML_DSA:
+		result, err := makeMLDSAKeyPair(session, resultPkcs11PrivateKey, pubHandle, pub)
+		if err != nil {
+			return nil, nil, err
+		}
+		return result, certificate, nil
+
 	default:
 		return nil, nil, fmt.Errorf("%w: %X", errUnsupportedKeyType, keyType)
 	}
@@ -296,11 +344,7 @@ func (c *Context) FindKeyPair(id []byte, label []byte) (Signer, error) {
 		return nil, err
 	}
 
-	if len(result) == 0 {
-		return nil, fmt.Errorf("key pair with id=%x and label=%x was not found or is empty", id, label)
-	}
-
-	return result[0], nil
+	return onlyMatch(result, "key pair with id=%x and label=%x", id, label)
 }
 
 // FindKeyPairs retrieves all matching asymmetric key pairs, or a nil slice if none can be found.
@@ -358,11 +402,7 @@ func (c *Context) FindKeyPairWithAttributes(attributes AttributeSet) (Signer, er
 		return nil, err
 	}
 
-	if len(result) == 0 {
-		return nil, fmt.Errorf("key pair with attributes=%v was not found or is empty", attributes)
-	}
-
-	return result[0], nil
+	return onlyMatch(result, "key pair with attributes=%v", attributes)
 }
 
 // FindKeyPairsWithAttributes retrieves previously created asymmetric key pairs, or nil if none can be found.
@@ -393,6 +433,9 @@ func (c *Context) FindKeyPairsWithAttributes(attributes AttributeSet) (signer []
 		privAttributes := attributes.Copy()
 		err = privAttributes.Set(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY)
 		if err != nil {
+			return err
+		}
+		if err := c.requirePrivateObject(privAttributes); err != nil {
 			return err
 		}
 
@@ -450,7 +493,7 @@ func (k pkcs11PrivateKey) Public() crypto.PublicKey {
 	return k.pubKey
 }
 
-// FindKey retrieves a previously created symmetric key, or nil if it cannot be found.
+// FindKey retrieves a previously created symmetric key. It returns an error unless exactly one key matches.
 //
 // Either (but not both) of id and label may be nil, in which case they are ignored.
 func (c *Context) FindKey(id []byte, label []byte) (*SecretKey, error) {
@@ -474,16 +517,12 @@ func (c *Context) FindKey(id []byte, label []byte) (*SecretKey, error) {
 		}
 	}
 
-	result, err := c.findKeyWithAttributes(attributes)
+	result, err := c.FindKeysWithAttributes(attributes)
 	if err != nil {
 		return nil, err
 	}
 
-	if result == nil {
-		return nil, fmt.Errorf("key with id=%x and label=%x was not found or is empty", id, label)
-	}
-
-	return result, nil
+	return onlyMatch(result, "key with id=%x and label=%x", id, label)
 }
 
 // FindKeys retrieves all matching symmetric keys, or a nil slice if none can be found.
@@ -516,22 +555,18 @@ func (c *Context) FindKeys(id []byte, label []byte) (key []*SecretKey, err error
 	return c.FindKeysWithAttributes(attributes)
 }
 
-// FindKeyWithAttributes retrieves a previously created symmetric key, or nil if it cannot be found.
+// FindKeyWithAttributes retrieves a previously created symmetric key. It returns an error unless exactly one key matches.
 func (c *Context) FindKeyWithAttributes(attributes AttributeSet) (*SecretKey, error) {
 	if c.closed.Get() {
 		return nil, errClosed
 	}
 
-	result, err := c.findKeyWithAttributes(attributes)
+	result, err := c.FindKeysWithAttributes(attributes)
 	if err != nil {
 		return nil, err
 	}
 
-	if result == nil {
-		return nil, fmt.Errorf("key with attributes=%v was not found or is empty", attributes)
-	}
-
-	return result, nil
+	return onlyMatch(result, "key with attributes=%v", attributes)
 }
 
 // FindKeysWithAttributes retrieves previously created symmetric keys, or a nil slice if none can be found.
@@ -551,6 +586,9 @@ func (c *Context) FindKeysWithAttributes(attributes AttributeSet) ([]*SecretKey,
 		privAttributes := attributes.Copy()
 		err := privAttributes.Set(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY)
 		if err != nil {
+			return err
+		}
+		if err := c.requirePrivateObject(privAttributes); err != nil {
 			return err
 		}
 
@@ -623,10 +661,12 @@ func (c *Context) makePrivateKey(session *pkcs11Session, privHandle *pkcs11.Obje
 		return result, nil
 
 	case pkcs11.CKK_RSA:
+		resultPkcs11PrivateKey.checkKey = rsaCheckKey(session, *privHandle)
 		result := &pkcs11PrivateKeyRSA{pkcs11PrivateKey: resultPkcs11PrivateKey}
 		return result, nil
 
 	case pkcs11.CKK_ECDSA:
+		resultPkcs11PrivateKey.checkKey = publicKeyFromInfo(session, *privHandle)
 		result := &pkcs11PrivateKeyECDSA{pkcs11PrivateKey: resultPkcs11PrivateKey}
 		return result, nil
 
@@ -634,9 +674,11 @@ func (c *Context) makePrivateKey(session *pkcs11Session, privHandle *pkcs11.Obje
 		if err := checkEd25519PrivateKey(session, *privHandle); err != nil {
 			return nil, err
 		}
+		resultPkcs11PrivateKey.checkKey = publicKeyFromInfo(session, *privHandle)
 		result := &pkcs11PrivateKeyEd25519{pkcs11PrivateKey: resultPkcs11PrivateKey}
 		return result, nil
-
+	case pkcs11.CKK_ML_DSA:
+		return makeMLDSAPrivateKey(session, resultPkcs11PrivateKey)
 	default:
 		return nil, fmt.Errorf("%w: %X", errUnsupportedKeyType, keyType)
 	}
@@ -655,11 +697,7 @@ func (c *Context) FindPrivateKey(id []byte, label []byte) (PrivateKey, error) {
 		return nil, err
 	}
 
-	if len(result) == 0 {
-		return nil, fmt.Errorf("private key with id=%x and label=%x was not found or is empty", id, label)
-	}
-
-	return result[0], nil
+	return onlyMatch(result, "private key with id=%x and label=%x", id, label)
 }
 
 // FindPrivateKeys retrieves all matching asymmetric private keys, or a nil slice if none can be found.
@@ -704,11 +742,7 @@ func (c *Context) FindPrivateKeyWithAttributes(attributes AttributeSet) (Private
 		return nil, err
 	}
 
-	if len(result) == 0 {
-		return nil, fmt.Errorf("private key with attributes=%v was not found or is empty", attributes)
-	}
-
-	return result[0], nil
+	return onlyMatch(result, "private key with attributes=%v", attributes)
 }
 
 // FindPrivateKeysWithAttributes retrieves previously created asymmetric private keys, or nil if none can be found.
@@ -730,6 +764,9 @@ func (c *Context) FindPrivateKeysWithAttributes(attributes AttributeSet) (signer
 		privAttributes := attributes.Copy()
 		err = privAttributes.Set(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY)
 		if err != nil {
+			return err
+		}
+		if err := c.requirePrivateObject(privAttributes); err != nil {
 			return err
 		}
 
@@ -805,6 +842,8 @@ func (c *Context) GetAttributes(key interface{}, attributes []AttributeType) (a 
 		handle, owner = k.handle, k.context
 	case *pkcs11PrivateKeyEd25519:
 		handle, owner = k.handle, k.context
+	case *pkcs11PrivateKeyMLDSA:
+		handle, owner = k.handle, k.context
 	case *pkcs11MLKEMKeyPair:
 		handle, owner = k.handle, k.context
 	case *SecretKey:
@@ -856,6 +895,8 @@ func (c *Context) GetPubAttributes(key interface{}, attributes []AttributeType) 
 		handle, owner = k.pubKeyHandle, k.context
 	case *pkcs11PrivateKeyEd25519:
 		handle, owner = k.pubKeyHandle, k.context
+	case *pkcs11PrivateKeyMLDSA:
+		handle, owner = k.pubKeyHandle, k.context
 	case *pkcs11MLKEMKeyPair:
 		handle, owner = k.pubKeyHandle, k.context
 	default:
@@ -882,57 +923,4 @@ func (c *Context) GetPubAttribute(key interface{}, attribute AttributeType) (a *
 	}
 
 	return set[attribute], nil
-}
-
-func (c *Context) findKeyWithAttributes(attributes AttributeSet) (key *SecretKey, err error) {
-	if _, ok := attributes[pkcs11.CKA_CLASS]; ok {
-		return nil, errors.New("key attribute set must not contain CkaClass")
-	}
-
-	err = c.withSession(func(session *pkcs11Session) (err error) {
-		template := make([]*Attribute, 0, len(attributes)+1)
-		for _, attribute := range attributes {
-			template = append(template, CopyAttribute(attribute))
-		}
-
-		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY))
-		if err = session.ctx.FindObjectsInit(session.handle, template); err != nil {
-			return err
-		}
-		defer func() {
-			finalErr := session.ctx.FindObjectsFinal(session.handle)
-			if err == nil {
-				err = finalErr
-			}
-		}()
-
-		for {
-			handles, findErr := session.ctx.FindObjects(session.handle, 1)
-			if findErr != nil {
-				return findErr
-			}
-
-			if len(handles) == 0 {
-				return nil
-			}
-
-			values, getErr := session.ctx.GetAttributeValue(session.handle, handles[0], []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil)})
-			if getErr != nil {
-				return getErr
-			}
-
-			cipher, ok := Ciphers[int(pkcs11.BytesToULong(values[0].Value))]
-			if !ok {
-				continue
-			}
-
-			key = &SecretKey{pkcs11Object{handles[0], c}, cipher}
-			return nil
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return key, nil
 }

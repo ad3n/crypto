@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// BenchmarkFindOne measures the production lookup path against the previous
-// implementation, which fetched every matching handle before returning one.
+// BenchmarkFindOne measures a unique lookup and full enumeration on a
+// populated token.
 // It requires an isolated writable PKCS#11 token because setup creates keys:
 //
 //	CRYPTO11_BENCH_CONFIG=/path/to/config go test -run '^$' -bench BenchmarkFindOne -benchmem
@@ -46,21 +46,24 @@ func BenchmarkFindOne(b *testing.B) {
 	}
 
 	attributes := NewAttributeSet()
+	if err := attributes.Set(CkaId, []byte("benchmark-find-one-id-500")); err != nil {
+		b.Fatal(err)
+	}
 
-	b.Run("FirstOnly", func(b *testing.B) {
+	b.Run("Unique", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_, err := ctx.FindKeyWithAttributes(attributes)
-			if err != nil {
-				b.Fatal(err)
+			key, err := ctx.FindKeyWithAttributes(attributes)
+			if err != nil || key == nil {
+				b.Fatalf("lookup: %v", err)
 			}
 		}
 	})
 
-	b.Run("FetchAllLegacy", func(b *testing.B) {
+	b.Run("Enumerate", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			keys, err := ctx.FindKeysWithAttributes(attributes)
+			keys, err := ctx.FindAllKeys()
 			if err != nil {
 				b.Fatal(err)
 			}

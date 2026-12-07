@@ -3,13 +3,32 @@
 All notable changes to crypto11 are documented in this file. For the full commit-level history see
 [GitHub Releases](https://github.com/eclipse-keypont/crypto11/releases).
 
-## v2.0.0 — pkcs11-go, PKCS#11 v3.2 and ML-KEM
+## v2.0.0 — pkcs11-go, PKCS#11 v3.2, ML-KEM, ML-DSA and a security-hardening pass
 
-v2 is a breaking release (hence the `/v2` module path) driven by three changes: the PKCS#11 binding
-was replaced, the config file was renamed, and the API surface was hardened after a security audit.
+crypto11 v2 is a breaking release (hence the `/v2` module path) driven by five changes:
 
-### Breaking changes
+1. **The PKCS#11 binding was replaced**: [`miekg/pkcs11`](https://github.com/miekg/pkcs11) is
+  out, [`eclipse-keypont/pkcs11-go`](https://pkg.go.dev/github.com/eclipse-keypont/pkcs11-go) is in.
+2. **The configuration file was renamed** to `crypto11.config.json`.
+3. **The API surface was hardened** after a security audit.
+4. **The implementation underneath it was reworked for security**: key lookup matches only the
+  caller's private objects and refuses ambiguous matches, every session is checked for the right
+  token and login, every signature is verified before it is returned, object handles and
+  module-reported lengths are validated, and a wrong PIN can no longer inherit another Context's
+  login.
+5. **The repository moved** from `github.com/ThalesGroup/crypto11` to
+  `github.com/eclipse-keypont/crypto11`.
 
+The findings and the hardening are listed under Security below.
+
+### v2 Breaking changes
+
+Changes a v1 caller has to act on: each one removes or changes something v1 code relies on, so
+upgrading without addressing it either fails to compile or changes behaviour.
+
+- `MLKEMDecapsulator` now requires `Encapsulator() Encapsulator`, which exposes the matching
+  public key for encapsulation. External implementations and mocks of `MLKEMDecapsulator`
+  (including those implementing `MLKEMKeyPair`) must add this method.
 - `ConfigureFromFile` refuses a configuration file that contains a `Pin` and is readable by its
   group or by others (mode `& 0077 != 0`; not checked on Windows). A `chmod 600` on the file, or
   moving the PIN out of it (`Config.PinFunc`, an environment variable), is the fix.
@@ -23,8 +42,9 @@ was replaced, the config file was renamed, and the API surface was hardened afte
 - `Config.UserType` must be `DefaultUserType` (`CKU_USER`) or `CryptoUser`; any other value is
   rejected by `Configure`.
 - `github.com/pkg/errors` is no longer a dependency. Error strings are unchanged.
-- **PKCS#11 binding replaced**: `miekg/pkcs11` is out, [`eclipse-keypont/pkcs11-go`](https://pkg.go.dev/github.com/eclipse-keypont/pkcs11-go)
-  is in. This changes the concrete type behind the public `Attribute` alias.
+- **PKCS#11 binding replaced**: [`miekg/pkcs11`](https://github.com/miekg/pkcs11) is out,
+  [`eclipse-keypont/pkcs11-go`](https://pkg.go.dev/github.com/eclipse-keypont/pkcs11-go) is in.
+  This changes the concrete type behind the public `Attribute` alias.
 - Module path is now `github.com/eclipse-keypont/crypto11/v2`.
 - The configuration file was renamed to `crypto11.config.json`.
 - `FindKeyRSAPairsWithAttributes` is renamed to `FindRSAKeyPairsWithAttributes`, matching every
@@ -39,12 +59,35 @@ was replaced, the config file was renamed, and the API surface was hardened afte
 
 ### Added
 
+New API and capabilities in v2.0.0. Nothing here requires a change to existing code.
+
 - **PKCS#11 v3.2 support**, via the new pkcs11-go binding.
 - **Post-quantum ML-KEM** key generation, encapsulation and decapsulation (ML-KEM 512/768/1024,
   FIPS 203 / `CKM_ML_KEM`) through new `MLKEMEncapsulator` / `MLKEMDecapsulator` interfaces
-  (`mlkem.go`).
+  (`mlkem.go`). `MLKEMKeyPair.Encapsulator()` exposes the matching public key through the new
+  `Encapsulator` interface (`crypto11.go`).
 - `MLKEMDeriveKey`, a KMAC-based key derivation helper for turning ML-KEM shared secrets into
   usable keys.
+- **Post-quantum ML-DSA** key generation and signing (ML-DSA-44/65/87, FIPS 204 /
+  PKCS#11 v3.2 `CKM_ML_DSA_KEY_PAIR_GEN` and `CKM_ML_DSA`) through `GenerateMLDSAKeyPair`,
+  `…WithLabel` and `…WithAttributes` (`mldsa.go`). ML-DSA needs **Go 1.27 or later**, because it
+  uses `crypto/mldsa`. With an older Go version, these functions and `MLDSASigner` do not exist,
+  the finders that return many keys skip ML-DSA keys, and the finders that return one key report
+  an error for them.
+- Keys are returned as `Signer`, are found again by the `FindKeyPair` and `FindPrivateKey`
+  families, and their public half is a `*mldsa.PublicKey`, so they work with
+  `x509.CreateCertificate` and `mldsa.Verify`. Only pure ML-DSA is signed: HashML-DSA and an
+  external mu (`crypto.MLDSAMu`) are refused. The context string of `mldsa.Options` is sent to
+  the token in `CK_SIGN_ADDITIONAL_CONTEXT`.
+- `Sign` asks for a hedged signature (`CKH_HEDGE_PREFERRED`), and a token can fall back to the
+  deterministic variant. The new `MLDSASigner` interface adds `SignHedge`
+  (`CKH_HEDGE_REQUIRED`, never falls back) and `SignDeterministic`
+  (`CKH_DETERMINISTIC_REQUIRED`).
+- As for the other signers, each ML-DSA signature is checked before it is returned: its length
+  must be an ML-DSA signature size, and it must verify under the public key when that key is
+  known. The public half of an ML-DSA key pair is verified against the private key, like the
+  other key types.
+- In FIPS 140-3 mode, ML-DSA needs the Go Cryptographic Module v1.26.0 or later.
 - **Ed25519** key generation and signing (`GenerateEd25519KeyPair`, `…WithLabel`,
   `…WithAttributes`), over PKCS#11 v3.0's `CKM_EC_EDWARDS_KEY_PAIR_GEN` and `CKM_EDDSA`
   (`ed25519.go`). Keys are returned as `Signer`, found again by the `FindKeyPair` and
@@ -125,7 +168,11 @@ was replaced, the config file was renamed, and the API surface was hardened afte
 
 ### Security
 
-A dedicated audit found and fixed 7 issues:
+The security findings below were reported by AI-assisted reviews. We ran AI-assisted scans with
+multiple AI vulnerability-scanning tools and models, including models from Anthropic, OpenAI,
+Microsoft, Google, DeepSeek and GLM. Each finding was verified against the code before it was
+fixed, and all of them are fixed in v2.0.0. Each entry is a defect that weakened a guarantee, or
+the hardening that closes it; ordinary bugs are under Fixed.
 
 - **High**: `UseGCMIVFromHSM` only length-checked the HSM-generated GCM IV instead of copying it
   back to the caller's buffer, making ciphertext undecryptable or risking GCM nonce reuse.
@@ -135,12 +182,11 @@ A dedicated audit found and fixed 7 issues:
   (a second call could panic via the module refcount), the module cache was keyed inconsistently
   by path, and the PIN was never wiped from memory.
 - **Low**: missing bounds checks and unknown-`paramSet` validation in the new ML-KEM code.
-- Ported an upstream fix (ThalesGroup PR #135): HMAC sessions were leaked on mid-operation error
-  paths and could be returned to the pool twice; key-gen fallback broadened for SoftHSM/Utimaco.
-
-A second round, cross-checking that audit against an automated one (Synapse) and verifying every
-finding against the code, fixed 27 more. By theme:
-
+- Ported an upstream fix
+  ([PR #135](https://github.com/eclipse-keypont/crypto11/pull/135) by
+  [@is-alnilam](https://github.com/is-alnilam)): HMAC sessions were leaked on mid-operation
+  error paths and could be returned to the pool twice; key-gen fallback broadened for
+  SoftHSM/Utimaco.
 - **Token output is validated.** The DSA public key a token returns must have prime `p`/`q`,
   `q | p-1` and `g`, `y` of order `q` — Go's `dsa.Verify` accepts `(1, 1)` as a signature over
   anything under a `G = Y = 1` key. A generated ECDSA key must be on the curve that was asked
@@ -186,11 +232,101 @@ finding against the code, fixed 27 more. By theme:
   vendor-defined attributes. `Config.PinFunc` supplies the PIN as bytes that are wiped right after
   login, for callers who would rather never hold it in a `string`; `ConfigureFromFile` refuses a
   file that holds a `Pin` and is readable by anyone but its owner.
+- When the Context logs in, the secret-key, private-key and key-pair finders now match only
+  private objects (`CKA_PRIVATE = true`), unless the caller's attribute set names
+  `CKA_PRIVATE` itself. Only a logged-in user can create a private object, whereas many tokens
+  let any session create public ones, so a public object carrying the requested `CKA_ID` or
+  `CKA_LABEL` could be returned in place of the real key when that key was absent, not
+  visible, or listed after it.
+- A finder that returns a single key (`FindKey`, `FindKeyWithAttributes`, `FindKeyPair`,
+  `FindKeyPairWithAttributes`, `FindPrivateKey`, `FindPrivateKeyWithAttributes`,
+  `FindRSAPrivateKey`, `FindRSAKeyPair`, `FindMLKEMKeyPair`) now reports an error when more
+  than one key matches, instead of returning whichever the token listed first.
+- A session the pool opens is now checked before it is handed out: the slot must still hold the
+  token the Context was configured for, and the session must be logged in. When the login went
+  away underneath the Context (a `C_Logout` elsewhere in the process, an HSM-side timeout, a
+  reconnect), operations went on in sessions that were no longer logged in, and after a token
+  was swapped they ran on the new token. They now fail with an error saying the login is lost
+  or the token changed. crypto11 does not keep the PIN, so it does not log in again: close the
+  Context and configure a new one. `CKR_USER_NOT_LOGGED_IN` now retires the session it came
+  from, so the next operation runs that check.
+- `SecretKey.NewHMAC` no longer takes a pooled session, with the Context's read lock, the
+  moment it is called. It held both until `Sum`, and an HMAC that was dropped before `Sum`, as
+  when a caller rejects a message before computing its MAC, never gave them back: the pool
+  drained one session at a time, and `Close` waited forever. The session is now taken by the
+  first `Write` or `Sum` and given back by `Sum`, and an HMAC dropped in between gives it back
+  when the garbage collector finalizes it.
+- An HMAC from `NewHMAC` now fails closed when data is written after `Sum`. The token has
+  ended the operation by then, so the data cannot be added; `Write` returned an error, but a
+  caller that ignored it got the MAC of the earlier data alone from the next `Sum`. That
+  `Write` now leaves the hash dead until `Reset`, and `Sum` panics.
+- The verify-after-sign check on RSA signatures now also covers keys found without their public
+  half, through `FindPrivateKey`, `FindRSAPrivateKey` and their variants. Those keys carried no
+  public key, so their signatures were returned unchecked, and a signature from a faulty CRT
+  computation reveals the private key. The public key is now read from the private key object
+  itself (`CKA_MODULUS` and `CKA_PUBLIC_EXPONENT`, or `CKA_PUBLIC_KEY_INFO`). Only a key whose
+  token exposes none of these is still not checked.
+- A pooled session is now retired when a token operation fails with an error that did not come
+  from the token. When pkcs11-go gives up on a call, for instance because the output would
+  exceed its 64 MiB limit, the token is never told and the operation stays active; the session
+  went back to the pool, and the next caller to draw it failed with `CKR_OPERATION_ACTIVE`, or
+  lost the session objects on it when that error retired it. An oversize AES-GCM `Seal` or
+  `Open`, or CBC `CryptBlocks`, was enough.
+- ML-KEM `Decapsulate` now refuses a ciphertext whose length is not the one FIPS 203 fixes for
+  the key's parameter set (768, 1088 or 1568 bytes) before it reaches the token. Some modules,
+  SoftHSMv2 among them, answer a wrong length with `CKR_GENERAL_ERROR`, which retired the pooled
+  session and destroyed the session objects other callers had on it. `Encapsulate` checks the
+  length the token returns the same way when the parameter set is known.
+- Keys and certificates created as session objects (`CKA_TOKEN = false`) are now created on the
+  Context's persistent session, which lasts as long as the Context, one caller at a time. A
+  session object lives only as long as the session that created it, and it was created on a
+  pooled session, which is closed whenever an error retires it, possibly on another caller's
+  operation; the object then vanished. ML-KEM shared secrets, which callers keep only for one
+  operation, are still created on pooled sessions.
+- `Configure` no longer accepts any PIN for a token that another Context in the process has
+  already logged in. Login state belongs to the application, so `C_Login` answers
+  `CKR_USER_ALREADY_LOGGED_IN` without checking the PIN, and crypto11 took that as success: a
+  Context with a wrong PIN got the first one's access. crypto11 now keeps a keyed digest (an
+  HMAC under a per-process random key) of the PIN it logged each token in with, and refuses a
+  later Context that presents a different one. A login made outside crypto11 is still accepted
+  as before, since there is nothing to compare with.
+- `Configure` now fails when the configured token label or serial number matches more than one
+  token, instead of using whichever slot is listed first. Labels are chosen by whoever
+  initialises a token, so another token initialised with the same label in a lower slot was
+  silently used in place of the intended one.
+- `Close` no longer deadlocks with an operation started while it waits. Operations held a
+  read lock that `Close` took for writing, and a waiting writer blocks new readers, so a request
+  that held a session (an open CBC block mode, say) and then started another operation waited
+  on `Close`, which waited on it. Once `Close` has begun, new operations now fail at once with
+  "context is closed", and `Close` also wakes operations waiting for a pooled session. The
+  `PoolWaitTimeout` documentation now warns that a caller holding one session while waiting for
+  another can wait for ever with the default of zero.
+- `Configure` now refuses a relative `Config.Path`. It used to resolve one against the working
+  directory, which defeated pkcs11-go's own refusal: a library planted in the working directory
+  under that name would be loaded, and its code run, in the process.
+- `ConfigureFromFile` now refuses a config file owned by anyone but the current user or root
+  (not checked on Windows). The mode checks said nothing about a file someone else owns, who can
+  change its mode and rewrite it, and the file names the library `Configure` loads.
+- ECDSA and Ed25519 signatures are now verified against the public key before they are
+  returned, as RSA signatures already were, since a signature computed with a fault can reveal
+  the private key; for deterministic Ed25519, two signatures of one message are enough. A key
+  found without its public half is checked against the `CKA_PUBLIC_KEY_INFO` of its private key
+  object when the token sets it.
+- AES-GCM `Seal` now refuses output that is not exactly the plaintext plus the tag, and `Open`
+  plaintext that is not exactly the ciphertext less the tag (or, where the token appends its own
+  IV, longer than the ciphertext); a ciphertext shorter than the tag is refused without asking
+  the token. A short `Seal` result would have handed the caller a truncated tag.
+- `MLKEMDeriveKey` now refuses a shared secret that is not the 32 bytes FIPS 203 defines. It
+  accepted any length, and an empty secret, from a token that did not return the value for
+  instance, derived a fixed key anyone could compute.
 
 `SECURITY.md` documents how to report a vulnerability privately — GitHub private vulnerability
 reporting or the Eclipse Foundation security team — and which versions receive fixes.
 
 ### Fixed
+
+Bugs with no security claim: a call returned the wrong result, panicked, or could not work at
+all, and now behaves as documented.
 
 - **`Delete` on a key pair without a public key object.** `FindKeyPair` takes the public half
   from a certificate when the token holds no public key object. `Delete` on such a pair destroyed
@@ -244,21 +380,25 @@ reporting or the Eclipse Foundation security team — and which versions receive
   fixed-size buffer, padded past the end of the certificate, and `x509.ParseCertificate` rejects
   the trailing data — so `FindCertificate` and `FindAllPairedCertificates` failed on those tokens.
   The certificate is now delimited by its own ASN.1 length instead. Note that trimming trailing
-  null bytes, as #106 proposed, is not equivalent: the last byte of the signature is effectively
-  random, so roughly one certificate in 256 legitimately ends in a null byte and would be
-  truncated — padded or not. Trailing bytes that are not null are still an error rather than
-  something to discard silently.
+  null bytes, as [#106](https://github.com/eclipse-keypont/crypto11/pull/106) proposed, is not
+  equivalent: the last byte of the signature is effectively random, so roughly one certificate
+  in 256 legitimately ends in a null byte and would be truncated — padded or not. Trailing
+  bytes that are not null are still an error rather than something to discard silently.
 - RSA-PSS signing with `rsa.PSSSaltLengthAuto` now succeeds instead of returning
   `errUnsupportedRSAOptions` ([#96](https://github.com/eclipse-keypont/crypto11/pull/96), by
   [@maraino](https://github.com/maraino), whose calculation and worked example this follows). The
   salt is resolved to the largest the modulus can carry — `(bits-1+7)/8 - hLen - 2`, the value
   `crypto/rsa` picks — so the zero-valued `PSSOptions.SaltLength` that `crypto.Signer` callers
-  commonly pass produces a signature verifiers accept. Unlike #96, the arithmetic is done in `int`
-  and a modulus too small for the hash reports `rsa.ErrMessageTooLong` rather than wrapping to a
-  salt length near 2⁶⁴. `Auto` is still rejected when the key's public half is not an
-  `*rsa.PublicKey`, since there is no modulus to size the salt from.
+  commonly pass produces a signature verifiers accept. Unlike
+  [#96](https://github.com/eclipse-keypont/crypto11/pull/96), the arithmetic is done in `int` and
+  a modulus too small for the hash reports `rsa.ErrMessageTooLong` rather than wrapping to a salt
+  length near 2⁶⁴. `Auto` is still rejected when the key's public half is not an `*rsa.PublicKey`,
+  since there is no modulus to size the salt from.
 
 ### Changed
+
+Behaviour changes that are neither bug fixes nor new features, plus toolchain and dependency
+housekeeping a caller may notice.
 
 - Build and test toolchain bumped from `go1.27.2` to `go1.27.3` (`toolchain` directive in
   `go.mod`, `.go-version`, and the version noted in `CONTRIBUTING.md`). go1.27.3 is a patch
@@ -275,7 +415,7 @@ reporting or the Eclipse Foundation security team — and which versions receive
 - **crypto11 no longer contains any cgo of its own.** The `CK_ULONG` conversions were the last
   `import "C"` in the package; they now delegate to `cryptoki.ULongToBytes` / `cryptoki.BytesToULong`,
   added in pkcs11-go v1.1.0. This release requires v1.2.0, which carries the binding's own
-  fixes for the Synapse security findings
+  fixes for its security review findings
   ([eclipse-keypont/pkcs11-go#15](https://github.com/eclipse-keypont/pkcs11-go/pull/15)) and the
   consolidated security review of the `cryptoki` and `p11` packages (memory-safety, input-validation
   and build-hardening fixes, plus a mechanism policy and secure-by-default key templates). The
@@ -304,7 +444,7 @@ reporting or the Eclipse Foundation security team — and which versions receive
 - Repository moved from `github.com/ThalesGroup/crypto11` to `github.com/eclipse-keypont/crypto11`
   (Eclipse Foundation donation). SPDX license headers added, naming Thales Group and the Eclipse
   Foundation KeyPont project maintainers as copyright holders — `LICENSE` likewise — and
-  `NOTICES.md` generated from the dependency graph.
+  `NOTICE.md` generated from the dependency graph.
 - `go.mod` follows the two-directive policy adopted on `master` in
   [#137](https://github.com/eclipse-keypont/crypto11/issues/137): `go 1.25.0` is the minimum a
   consumer needs — lowered from `go 1.26.1` in v1.7.0-rc1, since a library's `go` directive is a
@@ -321,7 +461,30 @@ reporting or the Eclipse Foundation security team — and which versions receive
   scan with an import error. Move back to a tagged release once one ships
   `x/tools` >= v0.50.0.
 
+- `go.mod` has no `toolchain` directive anymore. The CI workflows that pinned their Go version
+  through it (lint, gosec, CodeQL, govulncheck, fuzz, release and the SoftHSMv3 tests) read it
+  from `.go-version`. The SoftHSMv2 build and test job runs on a matrix of the latest stable Go
+  and Go 1.25.x, the minimum in `go.mod`, so the code that does not need Go 1.27, such as the
+  ML-DSA fallback, is also built and tested.
+- `Config.Path` must be absolute.
+- The finders no longer return a secret or private key with `CKA_PRIVATE = false` on a Context
+  that logs in. Keys crypto11 generates are private by default. To find one that is not, pass
+  `CKA_PRIVATE = false` in the attribute set of a `WithAttributes` finder.
+- `NewHMAC` no longer reports a failure to start the signing operation on the token, such as
+  a key that may not sign; the first `Write` returns it (or `Sum` panics with it). `Reset` no
+  longer takes a session, so it cannot fail.
+- Build and test toolchain bumped from `go1.27.3` to `go1.27.4` (`toolchain` directive in
+  `go.mod`, `.go-version`, and the version noted in `CONTRIBUTING.md`). go1.27.4 fixes
+  `GO-2026-6859` in `net/http`, which `govulncheck` flagged on go1.27.3.
+- `github.com/eclipse-keypont/pkcs11-go` bumped from `v1.2.0` to `v1.3.0`, which carries the
+  round-2 fixes this release relies on: an operation the binding gives up on is ended with
+  `C_SessionCancel`, module-reported counts and lengths are bounded, and a NULL function-list
+  entry answers `CKR_FUNCTION_NOT_SUPPORTED`. Exported additions there (`ErrOutputTooLarge`,
+  `ErrOperationActive`) let a caller tell those failure modes apart.
+
 ### Deprecated
+
+API that still works but is scheduled for removal; each entry names what replaces it.
 
 - **The `Cka*` attribute constants.** They were a hand-copied list of `CKA_*` values that had
   fallen behind the specification: 111 of the 160 attributes in the PKCS#11 v3.2 header, missing
@@ -337,6 +500,8 @@ reporting or the Eclipse Foundation security team — and which versions receive
   the old 180-line name table did not, instead of printing `Unknown` for them.
 
 ### CI/CD & supply chain
+
+How the project is built, tested, released and attested, rather than what the library does.
 
 - Unified security/quality pipeline shared across the pkcs11-go / crypto11 / gose projects:
   CodeQL, govulncheck, native GitHub secret scanning, OpenSSF Scorecard, dependency review, and
@@ -357,7 +522,7 @@ reporting or the Eclipse Foundation security team — and which versions receive
 ## Pre-v2 (ThalesGroup era, v0.1.0 – v1.7.0-rc1)
 
 Originally maintained at `github.com/ThalesGroup/crypto11` (previously `ThalesIgnite/crypto11`),
-built on `miekg/pkcs11`. Notable milestones:
+built on [`miekg/pkcs11`](https://github.com/miekg/pkcs11). Notable milestones:
 
 - **v1.0.0**: ground-up rewrite of the v0.x API.
 - **v1.1.0**: support for finding multiple keys and reading key attributes.
@@ -367,7 +532,8 @@ built on `miekg/pkcs11`. Notable milestones:
   the same library.
 - **v1.6.3 – v1.6.4**: repository moved to `github.com/eclipse-keypont/crypto11`.
 - **v1.6.5**: donated to the Eclipse Foundation.
-- **v1.7.0-rc1**: final pre-v2 release candidate, still on `miekg/pkcs11` / Go module path v1.
+- **v1.7.0-rc1**: final pre-v2 release candidate, still on
+  [`miekg/pkcs11`](https://github.com/miekg/pkcs11) / Go module path v1.
 
 Full commit history for these releases is available via `git log v0.1.0..v1.7.0-rc1` or the
 [GitHub Releases](https://github.com/eclipse-keypont/crypto11/releases) page.

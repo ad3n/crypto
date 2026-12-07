@@ -1,4 +1,4 @@
-> Binding dependency: `github.com/ad3n/pkcs11-go v1.2.0-rc4.ad3n.1`. Consumers importing binding types should use `github.com/ad3n/pkcs11-go/cryptoki`. No vendor or replace directive is needed.
+> Binding dependency: `github.com/eclipse-keypont/pkcs11-go v1.4.0`. Consumers using PKCS#11 binding types should import `github.com/eclipse-keypont/pkcs11-go/cryptoki`. Singular key finders return an error when multiple keys match.
 
 > This fork uses module `github.com/ad3n/crypto/v2`. Upstream project links below refer to Eclipse KeyPont. See `MIGRATION_VALIDATION.md` for the local optimization audit and validation.
 
@@ -31,7 +31,7 @@ uses [PKCS#11](http://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/errata01/os/p
 as a backend.
 
 Low-level PKCS#11 (Cryptoki) bindings, including the PKCS#11 v3.2 mechanisms needed for
-post-quantum algorithms such as ML-KEM, are provided by
+post-quantum algorithms such as ML-KEM and ML-DSA, are provided by
 [github.com/eclipse-keypont/pkcs11-go](https://pkg.go.dev/github.com/eclipse-keypont/pkcs11-go).
 crypto11 builds the familiar `crypto.Signer` / `crypto.Decrypter` Go interfaces on top of it.
 
@@ -100,6 +100,27 @@ To verify signatures or encrypt messages, retrieve the public key and do it in s
 ML-KEM uses the `MLKEMEncapsulator` / `MLKEMDecapsulator` interfaces (not `crypto.Signer`).
 Requires a PKCS#11 v3.2-capable token such as [SoftHSMv3](https://github.com/pqctoday-org/pqctoday-hsm).
 
+| Algorithm | Key generation |   Signing   | Notes                                                    |
+|-----------|:--------------:|:-----------:|----------------------------------------------------------|
+| ML-DSA-44 |       ✓        | pure ML-DSA | FIPS 204 / PKCS#11 v3.2 (`CKM_ML_DSA`); Go 1.27 or later |
+| ML-DSA-65 |       ✓        | pure ML-DSA | FIPS 204 / PKCS#11 v3.2 (`CKM_ML_DSA`); Go 1.27 or later |
+| ML-DSA-87 |       ✓        | pure ML-DSA | FIPS 204 / PKCS#11 v3.2 (`CKM_ML_DSA`); Go 1.27 or later |
+
+ML-DSA keys implement `crypto.Signer`, and their public key is a `*mldsa.PublicKey` from
+[crypto/mldsa](https://pkg.go.dev/crypto/mldsa). For this reason, ML-DSA needs **Go 1.27 or
+later**. With an older Go version, the ML-DSA functions are not available, and the finders skip
+ML-DSA keys on the token.
+
+- `Sign` asks the token for a hedged signature, but a token that does not support hedging can fall
+  back to the deterministic variant. To select the variant, type-assert the key to `MLDSASigner`:
+  `SignHedge` refuses to fall back, and `SignDeterministic` always gives the same signature for
+  the same message.
+- The context string of `mldsa.Options` is sent to the token. HashML-DSA and an external mu
+  (`crypto.MLDSAMu`) are refused.
+- Each signature is verified before it is returned, when the public key is known.
+- In FIPS 140-3 mode, ML-DSA needs the Go Cryptographic Module v1.26.0 or later. With v1.0.0,
+  `crypto/mldsa` returns errors.
+
 ## Symmetric keys
 
 | Algorithm | Key sizes         | Modes    | Notes                                                       |
@@ -126,17 +147,22 @@ especially regarding symmetric crypto.
 
 # Installation
 
-crypto11 is developed and tested with Go 1.27.3, pinned in `.go-version` and the `toolchain` directive. The minimum remains Go 1.25 to preserve consumer compatibility. Install the library by running:
+crypto11 requires Go 1.25 or later (see the `go` directive in `go.mod`). ML-DSA keys need Go 1.27
+or later. Install the library by running:
 
 > **Note on Go version policy**
 >
 > crypto11 is a library. Bumping the `go` directive in `go.mod` raises the **minimum** Go version required by every project that imports it, which can break consumers still on older toolchains.
 >
-> To avoid this, we follow a two-directive pattern:
-> - `go X.Y.0` — the **minimum** Go version consumers need (kept conservative).
-> - `toolchain go X.Y.Z` — the **recommended** toolchain used by maintainers (tracks the latest patch release).
+> To avoid this, we keep two versions:
+> - `go X.Y.0` in `go.mod` — the **minimum** Go version consumers need (kept conservative).
+> - `.go-version` — the **recommended** Go version used by maintainers and by CI for linting, scanning and
+>   releases (tracks the latest patch release).
 >
-> This lets projects on older Go versions still import crypto11, while maintainers can develop and test with the latest toolchain.
+> CI builds and tests with both the minimum version and the latest stable Go. `go.mod` has no `toolchain`
+> directive, so a build with an older Go version uses that Go version instead of downloading a newer one.
+> This lets projects on older Go versions still import crypto11, while maintainers can develop and test with the
+> latest Go.
 > See [#137](https://github.com/eclipse-keypont/crypto11/issues/137) for context.
 
 ```sh
@@ -199,7 +225,7 @@ A `Makefile` wraps the common developer commands:
 | `make test`                  | `go test ./...` (see [Testing Guidance](#testing-guidance) below for HSM-backed coverage) |
 | `make lint`                  | Runs `golangci-lint` (v2) against `.golangci.yml`, same checks as CI                      |
 | `make lint-fix`              | Runs `golangci-lint` with `--fix` for mechanically-fixable findings                       |
-| `make notices`               | Regenerates [`NOTICES.md`](./NOTICES.md) via `go-licenses`                                |
+| `make notices`               | Regenerates [`NOTICE.md`](./NOTICE.md) via `go-licenses`                                |
 | `make version`               | Prints the most recent git tag                                                            |
 | `make release VERSION=x.y.z` | Creates a signed `vx.y.z` tag and pushes it, triggering the release workflow              |
 
@@ -610,7 +636,7 @@ and scope.
 
 # Third-party notices
 
-[`NOTICES.md`](./NOTICES.md) lists all third-party dependency licenses and is auto-generated via `make notices` (requires [`go-licenses`](https://github.com/google/go-licenses)).
+[`NOTICE.md`](./NOTICE.md) lists all third-party dependency licenses and is auto-generated via `make notices` (requires [`go-licenses`](https://github.com/google/go-licenses)).
 
 # Vulnerability check
 

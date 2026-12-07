@@ -15,7 +15,7 @@ import (
 	"math/big"
 	"testing"
 
-	pkcs11 "github.com/ad3n/pkcs11-go/cryptoki"
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,6 +116,8 @@ func plantPublicKey(t *testing.T, ctx *Context, id, label []byte, pub crypto.Pub
 			pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_EC_EDWARDS),
 			pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, ed25519OID),
 			pkcs11.NewAttribute(pkcs11.CKA_EC_POINT, point))
+	case *mldsaPublicKey:
+		template = append(template, mldsaPublicKeyAttributes(t, k)...)
 	default:
 		t.Fatalf("cannot plant a %T", pub)
 	}
@@ -184,12 +186,15 @@ var pairingCases = []pairingCase{
 // keyPairHandles returns the private and public key object handles of a generated key pair.
 func keyPairHandles(t *testing.T, key Signer) (priv, pub pkcs11.ObjectHandle) {
 	t.Helper()
-	switch k := key.(type) {
+	// any(key): before Go 1.27, *pkcs11PrivateKeyMLDSA does not implement Signer.
+	switch k := any(key).(type) {
 	case *pkcs11PrivateKeyRSA:
 		return k.handle, k.pubKeyHandle
 	case *pkcs11PrivateKeyECDSA:
 		return k.handle, k.pubKeyHandle
 	case *pkcs11PrivateKeyEd25519:
+		return k.handle, k.pubKeyHandle
+	case *pkcs11PrivateKeyMLDSA:
 		return k.handle, k.pubKeyHandle
 	}
 	t.Fatalf("no key handles on %T", key)
