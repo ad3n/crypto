@@ -32,17 +32,33 @@ func BenchmarkSymmetricOperations(b *testing.B) {
 		require.NoError(b, err)
 		nonce := make([]byte, aead.NonceSize())
 		var sequence uint64
+		aad := make([]byte, 32)
 
-		b.ReportAllocs()
-		b.SetBytes(int64(len(payload)))
-		for b.Loop() {
-			binary.BigEndian.PutUint64(nonce, sequence)
-			sequence++
-			sealed := aead.Seal(nil, nonce, payload, nil)
-			_, err := aead.Open(nil, nonce, sealed, nil)
-			if err != nil {
-				b.Fatal(err)
+		for _, reuse := range []bool{false, true} {
+			name := "NilDst"
+			if reuse {
+				name = "ReuseDst"
 			}
+
+			b.Run(name, func(b *testing.B) {
+				var sealDst, openDst []byte
+				if reuse {
+					sealDst = make([]byte, 0, len(payload)+aead.Overhead())
+					openDst = make([]byte, 0, len(payload))
+				}
+
+				b.ReportAllocs()
+				b.SetBytes(int64(len(payload)))
+				for b.Loop() {
+					binary.BigEndian.PutUint64(nonce, sequence)
+					sequence++
+					sealed := aead.Seal(sealDst, nonce, payload, aad)
+					_, err := aead.Open(openDst, nonce, sealed, aad)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	})
 

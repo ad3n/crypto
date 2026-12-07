@@ -43,10 +43,11 @@ func BenchmarkLookupAttributes(b *testing.B) {
 		keys = append(keys, key)
 	}
 
+	id := []byte(fmt.Sprintf("lookup-attributes-%032d", 64))
 	attributes := NewAttributeSet()
 	for kind, value := range map[AttributeType]any{
-		CkaId:      []byte(fmt.Sprintf("lookup-attributes-%032d", 64)),
-		CkaLabel:   []byte(fmt.Sprintf("lookup-attributes-%032d", 64)),
+		CkaId:      id,
+		CkaLabel:   id,
 		CkaKeyType: uint(pkcs11.CKK_AES),
 		CkaToken:   true,
 	} {
@@ -70,6 +71,15 @@ func BenchmarkLookupAttributes(b *testing.B) {
 			keys, err := ctx.FindKeysWithAttributes(attributes)
 			if err != nil || len(keys) != 1 {
 				b.Fatalf("lookup: %v, count %d", err, len(keys))
+			}
+		}
+	})
+	b.Run("ByID", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			key, err := ctx.FindKey(id, nil)
+			if err != nil || key == nil {
+				b.Fatalf("lookup: %v", err)
 			}
 		}
 	})

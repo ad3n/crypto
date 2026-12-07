@@ -44,7 +44,7 @@ const minGCMNonceSize = 12
 
 type genericAead struct {
 	key       *SecretKey
-	makeMech  func(nonce []byte, additionalData []byte, encrypt bool) (*pkcs11.Mechanism, *pkcs11.GCMParams, error)
+	makeMech  func(nonce []byte, additionalData []byte, encrypt bool) (pkcs11.Mechanism, *pkcs11.GCMParams, error)
 	overhead  int
 	nonceSize int
 }
@@ -70,7 +70,7 @@ func (key *SecretKey) NewGCM() (cipher.AEAD, error) {
 		key:       key,
 		overhead:  16,
 		nonceSize: key.context.cfg.GCMIVLength,
-		makeMech: func(nonce []byte, additionalData []byte, encrypt bool) (*pkcs11.Mechanism, *pkcs11.GCMParams, error) {
+		makeMech: func(nonce []byte, additionalData []byte, encrypt bool) (pkcs11.Mechanism, *pkcs11.GCMParams, error) {
 			var params *pkcs11.GCMParams
 
 			if (encrypt && key.context.cfg.UseGCMIVFromHSM &&
@@ -80,7 +80,7 @@ func (key *SecretKey) NewGCM() (cipher.AEAD, error) {
 			} else {
 				params = pkcs11.NewGCMParams(nonce, additionalData, 16*8 /*bits*/)
 			}
-			return pkcs11.NewMechanismWithParams(key.Cipher.GCMMech, params), params, nil
+			return *pkcs11.NewMechanismWithParams(key.Cipher.GCMMech, params), params, nil
 		},
 	}
 	return g, nil
@@ -125,7 +125,7 @@ func (g genericAead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 		}
 		defer params.Free()
 
-		if err = session.ctx.EncryptInit(session.handle, mech, g.key.handle); err != nil {
+		if err = session.ctx.EncryptInit(session.handle, &mech, g.key.handle); err != nil {
 			err = fmt.Errorf("C_EncryptInit: %w", err)
 			return
 		}
@@ -165,8 +165,11 @@ func (g genericAead) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 	}); err != nil {
 		panic(err)
 	}
-	dst = append(dst, result...)
-	return dst
+	if dst == nil && len(result) != 0 {
+		return result
+	}
+
+	return append(dst, result...)
 }
 
 func (g genericAead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error) {
@@ -185,7 +188,7 @@ func (g genericAead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte
 		}
 		defer params.Free()
 
-		if err = session.ctx.DecryptInit(session.handle, mech, g.key.handle); err != nil {
+		if err = session.ctx.DecryptInit(session.handle, &mech, g.key.handle); err != nil {
 			err = fmt.Errorf("C_DecryptInit: %w", err)
 			return
 		}
@@ -203,6 +206,9 @@ func (g genericAead) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte
 	}); err != nil {
 		return nil, err
 	}
-	dst = append(dst, result...)
-	return dst, nil
+	if dst == nil && len(result) != 0 {
+		return result, nil
+	}
+
+	return append(dst, result...), nil
 }

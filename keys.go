@@ -583,11 +583,16 @@ func (c *Context) FindKeysWithAttributes(attributes AttributeSet) ([]*SecretKey,
 	}
 
 	err := c.withSession(func(session *pkcs11Session) error {
-		privAttributes := attributes.Copy()
+		privAttributes := make(AttributeSet, len(attributes)+2)
+		for _, attribute := range attributes {
+			privAttributes[attribute.Type] = attribute
+		}
+
 		err := privAttributes.Set(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY)
 		if err != nil {
 			return err
 		}
+
 		if err := c.requirePrivateObject(privAttributes); err != nil {
 			return err
 		}
@@ -602,14 +607,14 @@ func (c *Context) FindKeysWithAttributes(attributes AttributeSet) ([]*SecretKey,
 			return err
 		}
 
+		keyTypeTemplate := []*pkcs11.Attribute{{Type: pkcs11.CKA_KEY_TYPE}}
 		for _, privHandle := range privHandles {
-			attributes := []*pkcs11.Attribute{
-				pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, 0),
-			}
-			if attributes, err = session.ctx.GetAttributeValue(session.handle, privHandle, attributes); err != nil {
+			values, err := session.ctx.GetAttributeValue(session.handle, privHandle, keyTypeTemplate)
+			if err != nil {
 				return err
 			}
-			keyType := pkcs11.BytesToULong(attributes[0].Value)
+
+			keyType := pkcs11.BytesToULong(values[0].Value)
 
 			cipher, ok := Ciphers[int(keyType)]
 			if !ok {

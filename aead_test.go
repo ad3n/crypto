@@ -4,6 +4,7 @@
 package crypto11
 
 import (
+	"encoding/binary"
 	"errors"
 	"testing"
 
@@ -111,4 +112,67 @@ func TestGCMOutputLengthChecked(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, opened, len(plaintext))
 	}
+}
+
+func TestGCMDestinationOwnership(t *testing.T) {
+	key := gcmKey(t, func(*Config) {})
+	aead, err := key.NewGCM()
+	require.NoError(t, err)
+	nonce := make([]byte, aead.NonceSize())
+	aad := []byte("aad")
+	message := []byte("plaintext")
+
+	sealed := aead.Seal(nil, nonce, message, aad)
+	opened, err := aead.Open(nil, nonce, sealed, aad)
+	require.NoError(t, err)
+	require.Equal(t, message, opened)
+
+	nonce[0]++
+	dst := make([]byte, 1, 1+len(message)+aead.Overhead())
+	dst[0] = 42
+	copy(dst[1:1+len(message)], message)
+	prefixed := aead.Seal(dst, nonce, dst[1:1+len(message)], aad)
+	require.Same(t, &dst[0], &prefixed[0])
+	plain, err := aead.Open(prefixed[:1], nonce, prefixed[1:], aad)
+	require.NoError(t, err)
+	require.Same(t, &dst[0], &plain[0])
+	require.Equal(t, byte(42), plain[0])
+	require.Equal(t, message, plain[1:])
+	require.Equal(t, message, opened)
+
+	nonce[0]++
+	tag := aead.Seal(nil, nonce, nil, aad)
+	empty, err := aead.Open(nil, nonce, tag, aad)
+	require.NoError(t, err)
+	require.Nil(t, empty)
+
+	tag[0] ^= 1
+	_, err = aead.Open(nil, nonce, tag, aad)
+	require.Error(t, err)
+	require.Zero(t, key.context.PoolStats().InUse)
+}
+
+func TestGCMNilDestinationAllocations(t *testing.T) {
+	key := gcmKey(t, func(*Config) {})
+	aead, err := key.NewGCM()
+	require.NoError(t, err)
+	nonce := make([]byte, aead.NonceSize())
+	message := make([]byte, 4096)
+	aad := make([]byte, 32)
+	var sequence uint64
+
+	allocations := func(sealDst, openDst []byte) float64 {
+		return testing.AllocsPerRun(25, func() {
+			binary.BigEndian.PutUint64(nonce, sequence)
+			sequence++
+			sealed := aead.Seal(sealDst, nonce, message, aad)
+			if _, err := aead.Open(openDst, nonce, sealed, aad); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	nilDst := allocations(nil, nil)
+	reuseDst := allocations(make([]byte, 0, len(message)+aead.Overhead()), make([]byte, 0, len(message)))
+	require.LessOrEqual(t, nilDst, reuseDst)
 }

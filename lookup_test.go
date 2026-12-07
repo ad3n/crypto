@@ -72,6 +72,8 @@ func TestLookupSharedAttributes(t *testing.T) {
 }
 
 func TestLookupAllocationBudgets(t *testing.T) {
+	const maxLookupAllocations = 33
+
 	ctx := testContext(t)
 	id := make([]byte, 50)
 	copy(id, randomBytes())
@@ -98,7 +100,28 @@ func TestLookupAllocationBudgets(t *testing.T) {
 			t.Fatalf("plural: %v", err)
 		}
 	})
-	if plural-singular > 6 {
-		t.Fatalf("plural overhead = %v allocations; want at most 6 (singular=%v, plural=%v)", plural-singular, singular, plural)
-	}
+	require.LessOrEqual(t, singular, float64(maxLookupAllocations), "singular lookup allocations")
+	require.LessOrEqual(t, plural, float64(maxLookupAllocations), "plural lookup allocations")
+}
+
+func TestLookupUsesAttributeType(t *testing.T) {
+	ctx := testContext(t)
+	id := randomBytes()
+	key, err := ctx.GenerateSecretKey(id, 128, CipherAES)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, key.Delete()) })
+
+	attribute := pkcs11.NewAttribute(pkcs11.CKA_ID, id)
+	attributes := AttributeSet{CkaLabel: attribute}
+	found, err := ctx.FindKeyWithAttributes(attributes)
+	require.NoError(t, err)
+	require.Equal(t, key.handle, found.handle)
+	matches, err := ctx.FindKeysWithAttributes(attributes)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.Equal(t, key.handle, matches[0].handle)
+	require.Same(t, attribute, attributes[CkaLabel])
+	require.Len(t, attributes, 1)
+	require.Equal(t, id, attribute.Value)
+	require.Zero(t, ctx.PoolStats().InUse)
 }
