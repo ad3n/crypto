@@ -4,6 +4,7 @@
 package crypto11
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"testing"
 
+	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +42,50 @@ func TestEd25519SignatureCheck(t *testing.T) {
 	require.NoError(t, checkEd25519Signature(pub, []byte("message"), sig))
 	require.ErrorIs(t, checkEd25519Signature(pub, []byte("another message"), sig), errSignatureCheck)
 	require.NoError(t, checkEd25519Signature(nil, []byte("another message"), sig))
+}
+
+func TestMarshalECDSATokenSignature(t *testing.T) {
+	for _, raw := range [][]byte{
+		nil,
+		{1},
+		{0, 0},
+		{0x80, 0xff},
+		{0, 0x80, 0, 0x7f},
+		bytes.Repeat([]byte{0x80}, 64),
+		bytes.Repeat([]byte{0xff}, 132),
+		bytes.Repeat([]byte{0xff}, 134),
+		bytes.Repeat([]byte{0x80}, 4096),
+	} {
+		original := bytes.Clone(raw)
+		got, err := marshalDSATokenSignature(pkcs11.CKM_ECDSA, raw)
+		var legacy dsaSignature
+		if legacyErr := legacy.unmarshalBytes(raw); legacyErr != nil {
+			require.EqualError(t, err, legacyErr.Error())
+			require.Nil(t, got)
+			continue
+		}
+
+		require.NoError(t, err)
+		want, err := legacy.marshalDER()
+		require.NoError(t, err)
+		require.Equal(t, original, raw)
+		clear(raw)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestMarshalECDSATokenSignatureAllocations(t *testing.T) {
+	raw := bytes.Repeat([]byte{0x80}, 64)
+	allocations := func(mechanism uint) float64 {
+		return testing.AllocsPerRun(100, func() {
+			signature, err := marshalDSATokenSignature(mechanism, raw)
+			if err != nil || len(signature) == 0 {
+				t.Fatalf("encode signature: %v", err)
+			}
+		})
+	}
+
+	require.LessOrEqual(t, allocations(pkcs11.CKM_ECDSA), allocations(pkcs11.CKM_DSA)-4)
 }
 
 // signer is what both a key pair and a private key found alone can do.

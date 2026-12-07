@@ -55,7 +55,6 @@ func (sig *dsaSignature) marshalDER() ([]byte, error) {
 func (c *Context) dsaGeneric(key pkcs11.ObjectHandle, mechanism uint, digest []byte) ([]byte, error) {
 	var err error
 	var sigBytes []byte
-	var sig dsaSignature
 	mech := pkcs11.NewMechanism(mechanism, nil)
 	err = c.withSession(func(session *pkcs11Session) error {
 		if err = c.ctx.SignInit(session.handle, mech, key); err != nil {
@@ -67,8 +66,16 @@ func (c *Context) dsaGeneric(key pkcs11.ObjectHandle, mechanism uint, digest []b
 	if err != nil {
 		return nil, err
 	}
-	err = sig.unmarshalBytes(sigBytes)
-	if err != nil {
+	return marshalDSATokenSignature(mechanism, sigBytes)
+}
+
+func marshalDSATokenSignature(mechanism uint, raw []byte) ([]byte, error) {
+	if mechanism == pkcs11.CKM_ECDSA && len(raw) > 0 && len(raw)%2 == 0 && len(raw) <= 2*ecdsaMaxScalarSize {
+		return marshalECDSARawSignature(raw)
+	}
+
+	var sig dsaSignature
+	if err := sig.unmarshalBytes(raw); err != nil {
 		return nil, err
 	}
 

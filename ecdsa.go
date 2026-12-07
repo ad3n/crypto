@@ -24,6 +24,8 @@ import (
 // implementation will be different.
 var errUnsupportedEllipticCurve = errors.New("unsupported elliptic curve")
 
+const ecdsaMaxScalarSize = (521 + 7) / 8
+
 // pkcs11PrivateKeyECDSA contains a reference to a loaded PKCS#11 ECDSA private key object.
 type pkcs11PrivateKeyECDSA struct {
 	pkcs11PrivateKey
@@ -331,4 +333,26 @@ func checkECDSASignature(pub crypto.PublicKey, digest, signature []byte) error {
 		return errSignatureCheck
 	}
 	return nil
+}
+
+func marshalECDSARawSignature(raw []byte) ([]byte, error) {
+	var padded [2][ecdsaMaxScalarSize + 1]byte
+	half := len(raw) / 2
+
+	return asn1.Marshal(struct {
+		R, S asn1.RawValue
+	}{
+		R: ecdsaDERInteger(raw[:half], padded[0][:]),
+		S: ecdsaDERInteger(raw[half:], padded[1][:]),
+	})
+}
+
+func ecdsaDERInteger(raw, padded []byte) asn1.RawValue {
+	value := bytes.TrimLeft(raw, "\x00")
+	if len(value) == 0 || value[0]&0x80 != 0 {
+		copy(padded[1:], value)
+		value = padded[:len(value)+1]
+	}
+
+	return asn1.RawValue{Tag: asn1.TagInteger, Bytes: value}
 }
