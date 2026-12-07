@@ -135,19 +135,20 @@ func makeMLDSAPrivateKey(session *pkcs11Session, privKey pkcs11PrivateKey) (Priv
 // token. It returns an error that wraps errInvalidMLDSASignerOpts if opts
 // selects a hash or crypto.MLDSAMu. It also returns an error if the context
 // string is longer than 255 bytes.
-func newMLDSAMechanism(opts crypto.SignerOpts, hedgeVariant uint) (*pkcs11.Mechanism, error) {
+func newMLDSAMechanism(opts crypto.SignerOpts, hedgeVariant uint) (pkcs11.Mechanism, error) {
 	var (
 		err       error
 		mechanism uint
 		params    pkcs11.MechanismParams
 		context   []byte
+		hash      crypto.Hash
 	)
 
-	if opts == nil {
-		opts = &mldsa.Options{}
+	if opts != nil {
+		hash = opts.HashFunc()
 	}
 
-	switch opts.HashFunc() {
+	switch hash {
 	case 0:
 		mechanism = pkcs11.CKM_ML_DSA
 		if o, ok := opts.(*mldsa.Options); ok && o != nil && o.Context != "" {
@@ -155,15 +156,15 @@ func newMLDSAMechanism(opts crypto.SignerOpts, hedgeVariant uint) (*pkcs11.Mecha
 		}
 		params, err = pkcs11.NewSignAdditionalContext(hedgeVariant, context)
 		if err != nil {
-			return nil, err
+			return pkcs11.Mechanism{}, err
 		}
 	case crypto.MLDSAMu:
-		return nil, fmt.Errorf("%w: external mu not supported", errInvalidMLDSASignerOpts)
+		return pkcs11.Mechanism{}, fmt.Errorf("%w: external mu not supported", errInvalidMLDSASignerOpts)
 	default:
-		return nil, errInvalidMLDSASignerOpts
+		return pkcs11.Mechanism{}, errInvalidMLDSASignerOpts
 	}
 
-	return pkcs11.NewMechanismWithParams(mechanism, params), nil
+	return *pkcs11.NewMechanismWithParams(mechanism, params), nil
 }
 
 // GenerateMLDSAKeyPair creates an ML-DSA key pair on the token with the
@@ -366,7 +367,7 @@ func (s *pkcs11PrivateKeyMLDSA) sign(message []byte, opts crypto.SignerOpts, hed
 		return nil, err
 	}
 	err = s.context.withSession(func(session *pkcs11Session) error {
-		if err := session.ctx.SignInit(session.handle, mech, s.handle); err != nil {
+		if err := session.ctx.SignInit(session.handle, &mech, s.handle); err != nil {
 			return fmt.Errorf("initialize ML-DSA signing: %w", err)
 		}
 		signature, err = opResult(session.ctx.Sign(session.handle, message))

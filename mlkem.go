@@ -251,13 +251,22 @@ func (k *pkcs11MLKEMKeyPair) Decapsulate(ciphertext []byte, sharedSecretAttrs At
 // as GenerateSecretKey makes its keys. Without them the key would take the token's defaults,
 // which are often readable and exportable. attrs is not modified.
 func (c *Context) sharedSecretTemplate(attrs AttributeSet) []*pkcs11.Attribute {
-	template := attrs.Copy()
+	template := make(AttributeSet, len(attrs))
+	for _, attribute := range attrs {
+		template[attribute.Type] = attribute
+	}
+
 	template.AddIfNotPresent([]*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
 		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, false),
 		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, c.defaultPrivate()),
 	})
-	return template.ToSlice()
+	result := make([]*pkcs11.Attribute, 0, len(template))
+	for _, attribute := range template {
+		result = append(result, attribute)
+	}
+
+	return result
 }
 
 // GenerateMLKEMKeyPair creates an ML-KEM key pair on the token. The id parameter is used to

@@ -52,6 +52,39 @@ func TestMLKEM(t *testing.T) {
 	t.Run("LabelOnlyKeyNotPairedWithForeignKey", func(t *testing.T) { testMLKEMLabelOnlyKey(t, ctx) })
 }
 
+func TestMLKEMTemplateAllocations(t *testing.T) {
+	ctx := &Context{cfg: &Config{}}
+	attrs := NewAttributeSet()
+	require.NoError(t, attrs.Set(CkaClass, pkcs11.CKO_SECRET_KEY))
+	require.NoError(t, attrs.Set(CkaKeyType, pkcs11.CKK_AES))
+	require.NoError(t, attrs.Set(CkaValueLen, 32))
+	require.NoError(t, attrs.Set(CkaToken, false))
+
+	allocations := testing.AllocsPerRun(100, func() {
+		if template := ctx.sharedSecretTemplate(attrs); len(template) != 7 {
+			t.Fatalf("got %d template attributes, want 7", len(template))
+		}
+	})
+	require.LessOrEqual(t, allocations, float64(12))
+}
+
+func TestMLKEMTemplateUsesAttributeType(t *testing.T) {
+	ctx := &Context{cfg: &Config{LoginNotSupported: true}}
+	attribute := pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, true)
+	attrs := AttributeSet{CkaLabel: attribute}
+	got := NewAttributeSet()
+	for _, entry := range ctx.sharedSecretTemplate(attrs) {
+		got[entry.Type] = entry
+	}
+
+	require.Len(t, got, 3)
+	require.Equal(t, []byte{1}, got[CkaExtractable].Value)
+	require.Equal(t, []byte{1}, got[CkaSensitive].Value)
+	require.Equal(t, []byte{0}, got[CkaPrivate].Value)
+	require.Len(t, attrs, 1)
+	require.Same(t, attribute, attrs[CkaLabel])
+}
+
 // A shared-secret template that leaves CKA_SENSITIVE and CKA_EXTRACTABLE out must still produce
 // a sensitive, non-extractable key, whatever the token's own defaults are.
 func testMLKEMSharedSecretDefaults(t *testing.T, ctx *Context) {
@@ -65,6 +98,7 @@ func testMLKEMSharedSecretDefaults(t *testing.T, ctx *Context) {
 	require.NoError(t, template.Set(CkaKeyType, pkcs11.CKK_AES))
 	require.NoError(t, template.Set(CkaValueLen, 32))
 	require.NoError(t, template.Set(CkaToken, false))
+	original := template.Copy()
 
 	ciphertext, encapSS, err := key.Encapsulate(template)
 	require.NoError(t, err)
@@ -73,8 +107,8 @@ func testMLKEMSharedSecretDefaults(t *testing.T, ctx *Context) {
 	require.NoError(t, err)
 	defer func() { _ = decapSS.Delete() }()
 
-	_, sensitiveSet := template[CkaSensitive]
-	assert.False(t, sensitiveSet, "the caller's template must not be modified")
+	assert.Equal(t, original, template, "the caller's template must not be modified")
+	assert.Zero(t, ctx.PoolStats().InUse)
 
 	for name, ss := range map[string]*MLKEMSharedSecret{"encapsulated": encapSS, "decapsulated": decapSS} {
 		var attrs []*pkcs11.Attribute

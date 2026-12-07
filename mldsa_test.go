@@ -324,15 +324,25 @@ func TestNewMLDSAMechanism(t *testing.T) {
 			for name, opts := range invalid {
 				mech, err := newMLDSAMechanism(opts, hedgeVariant)
 				assert.ErrorIs(t, err, errInvalidMLDSASignerOpts, name)
-				assert.Nil(t, mech, name)
+				assert.Zero(t, mech, name)
 			}
 
 			// A context longer than 255 bytes cannot be encoded.
 			mech, err := newMLDSAMechanism(&mldsa.Options{Context: strings.Repeat("c", 256)}, hedgeVariant)
 			assert.Error(t, err)
-			assert.Nil(t, mech)
+			assert.Zero(t, mech)
 		})
 	}
+}
+
+func TestMLDSAMechanismAllocations(t *testing.T) {
+	allocations := testing.AllocsPerRun(100, func() {
+		mechanism, err := newMLDSAMechanism(nil, pkcs11.CKH_HEDGE_PREFERRED)
+		if err != nil || mechanism.Mechanism != pkcs11.CKM_ML_DSA {
+			t.Fatalf("construct ML-DSA mechanism: %v", err)
+		}
+	})
+	require.LessOrEqual(t, allocations, float64(1))
 }
 
 func TestMakeMLDSAKeyPairFromCertificateKey(t *testing.T) {
