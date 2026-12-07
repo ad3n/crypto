@@ -1,6 +1,6 @@
 module github.com/ad3n/crypto/v2
 
-go 1.25.0
+go 1.27
 
 require (
 	github.com/eclipse-keypont/pkcs11-go v1.4.0
