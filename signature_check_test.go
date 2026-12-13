@@ -52,6 +52,10 @@ func TestMarshalECDSATokenSignature(t *testing.T) {
 		{0x80, 0xff},
 		{0, 0x80, 0, 0x7f},
 		bytes.Repeat([]byte{0x80}, 64),
+		bytes.Repeat([]byte{0x80}, 120),
+		append(bytes.Repeat([]byte{0x7f}, 61), bytes.Repeat([]byte{0x80}, 61)...),
+		bytes.Repeat([]byte{0x7f}, 124),
+		append(bytes.Repeat([]byte{0x7f}, 62), bytes.Repeat([]byte{0x80}, 62)...),
 		bytes.Repeat([]byte{0xff}, 132),
 		bytes.Repeat([]byte{0xff}, 134),
 		bytes.Repeat([]byte{0x80}, 4096),
@@ -76,16 +80,17 @@ func TestMarshalECDSATokenSignature(t *testing.T) {
 
 func TestMarshalECDSATokenSignatureAllocations(t *testing.T) {
 	raw := bytes.Repeat([]byte{0x80}, 64)
-	allocations := func(mechanism uint) float64 {
-		return testing.AllocsPerRun(100, func() {
-			signature, err := marshalDSATokenSignature(mechanism, raw)
-			if err != nil || len(signature) == 0 {
-				t.Fatalf("encode signature: %v", err)
-			}
-		})
-	}
+	var signature []byte
+	allocations := testing.AllocsPerRun(100, func() {
+		var err error
+		signature, err = marshalDSATokenSignature(pkcs11.CKM_ECDSA, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 
-	require.LessOrEqual(t, allocations(pkcs11.CKM_ECDSA), allocations(pkcs11.CKM_DSA)-4)
+	require.NotEmpty(t, signature)
+	require.Equal(t, float64(1), allocations)
 }
 
 // signer is what both a key pair and a private key found alone can do.

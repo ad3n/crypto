@@ -71,7 +71,7 @@ func (c *Context) dsaGeneric(key pkcs11.ObjectHandle, mechanism uint, digest []b
 
 func marshalDSATokenSignature(mechanism uint, raw []byte) ([]byte, error) {
 	if mechanism == pkcs11.CKM_ECDSA && len(raw) > 0 && len(raw)%2 == 0 && len(raw) <= 2*ecdsaMaxScalarSize {
-		return marshalECDSARawSignature(raw)
+		return marshalECDSARawSignature(raw), nil
 	}
 
 	var sig dsaSignature

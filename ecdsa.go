@@ -335,24 +335,40 @@ func checkECDSASignature(pub crypto.PublicKey, digest, signature []byte) error {
 	return nil
 }
 
-func marshalECDSARawSignature(raw []byte) ([]byte, error) {
-	var padded [2][ecdsaMaxScalarSize + 1]byte
+func marshalECDSARawSignature(raw []byte) []byte {
 	half := len(raw) / 2
-
-	return asn1.Marshal(struct {
-		R, S asn1.RawValue
-	}{
-		R: ecdsaDERInteger(raw[:half], padded[0][:]),
-		S: ecdsaDERInteger(raw[half:], padded[1][:]),
-	})
-}
-
-func ecdsaDERInteger(raw, padded []byte) asn1.RawValue {
-	value := bytes.TrimLeft(raw, "\x00")
-	if len(value) == 0 || value[0]&0x80 != 0 {
-		copy(padded[1:], value)
-		value = padded[:len(value)+1]
+	r := bytes.TrimLeft(raw[:half], "\x00")
+	s := bytes.TrimLeft(raw[half:], "\x00")
+	rLen := ecdsaDERIntegerSize(r)
+	sLen := ecdsaDERIntegerSize(s)
+	bodyLen := 4 + rLen + sLen
+	headerLen := 2
+	if bodyLen >= 128 {
+		headerLen++
 	}
 
-	return asn1.RawValue{Tag: asn1.TagInteger, Bytes: value}
+	der := make([]byte, headerLen+bodyLen)
+	der[0] = asn1.TagSequence | 0x20
+	der[headerLen-1] = byte(bodyLen)
+	if headerLen == 3 {
+		der[1] = 0x81
+	}
+
+	rEnd := headerLen + 2 + rLen
+	der[headerLen] = asn1.TagInteger
+	der[headerLen+1] = byte(rLen)
+	copy(der[rEnd-len(r):rEnd], r)
+	der[rEnd] = asn1.TagInteger
+	der[rEnd+1] = byte(sLen)
+	copy(der[len(der)-len(s):], s)
+
+	return der
+}
+
+func ecdsaDERIntegerSize(value []byte) int {
+	if len(value) == 0 || value[0]&0x80 != 0 {
+		return len(value) + 1
+	}
+
+	return len(value)
 }

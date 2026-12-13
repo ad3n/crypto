@@ -11,10 +11,14 @@ import (
 )
 
 func TestAttributeStringCompatibility(t *testing.T) {
-	for _, size := range []int{0, 1, 255, 256, 257, 1024, 65536} {
+	for _, size := range []int{0, 1, 15, 16, 17, 63, 64, 65, 79, 80, 81, 255, 256, 257, 319, 320, 321, 1024, 65536} {
 		for _, kind := range []uint{CkaLabel, CkaValue, pkcs11.CKA_VENDOR_DEFINED, 0x7ffffffe} {
 			t.Run(fmt.Sprintf("%x/%d", kind, size), func(t *testing.T) {
-				input := bytes.Repeat([]byte{0xab}, size)
+				input := make([]byte, size+1)[1:]
+				for i := range input {
+					input[i] = byte(i*37 + 17)
+				}
+
 				original := bytes.Clone(input)
 				attrs := AttributeSet{kind: {Type: kind, Value: input}}
 				want := fmt.Sprintf("%s: %x\n", pkcs11.AttributeName(kind), input)
@@ -71,7 +75,7 @@ func TestAttributeStringAllocationBudget(t *testing.T) {
 }
 
 func TestAttributeStringConcurrent(t *testing.T) {
-	attrs := AttributeSet{CkaLabel: {Value: []byte("public")}}
+	attrs := AttributeSet{CkaPublicKeyInfo: {Value: bytes.Repeat([]byte{1, 23, 45, 67, 89, 255}, 180)}}
 	want := attrs.String()
 	for i := range 8 {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {

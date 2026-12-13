@@ -18,6 +18,10 @@ import (
 
 var lastID, count AtomicInt64
 
+type closeCountResource func()
+
+func (f closeCountResource) Close() { f() }
+
 type TestResource struct {
 	num    int64
 	closed bool
@@ -224,6 +228,7 @@ func TestShrinking(t *testing.T) {
 	lastID.Set(0)
 	count.Set(0)
 	p := NewResourcePool(PoolFactory, 5, 5, time.Second, 0)
+	t.Cleanup(p.Close)
 	var resources [10]Resource
 	// Leave one empty slot in the pool
 	for i := 0; i < 4; i++ {
@@ -330,9 +335,10 @@ func TestShrinking(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	// This will wait till we Put
-	go p.SetCapacity(2)
+	resizeDone := make(chan error, 2)
+	go func() { resizeDone <- p.SetCapacity(2) }()
 	time.Sleep(10 * time.Millisecond)
-	go p.SetCapacity(4)
+	go func() { resizeDone <- p.SetCapacity(4) }()
 	time.Sleep(10 * time.Millisecond)
 
 	// This should not hang
@@ -340,6 +346,11 @@ func TestShrinking(t *testing.T) {
 		p.Put(resources[i])
 	}
 	<-done
+	for range 2 {
+		if err := <-resizeDone; err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	err = p.SetCapacity(-1)
 	if err == nil {
@@ -723,5 +734,107 @@ func TestIdleReuseKeepsCapacity(t *testing.T) {
 	}
 	if p.IdleReused() != 10 {
 		t.Errorf("p.IdleReused(): %d, want 10", p.IdleReused())
+	}
+}
+
+func TestReuseRetirementAndResizeKeepSlotOwnership(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	var closes []int
+	p := NewResourcePool(func() (Resource, error) {
+		calls++
+		if calls == 2 {
+			return nil, errors.New("reopen failed")
+		}
+
+		index := len(closes)
+		closes = append(closes, 0)
+		return closeCountResource(func() { closes[index]++ }), nil
+	}, 4, 4, 0, 0)
+	t.Cleanup(p.Close)
+
+	r, err := p.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r.Close()
+	p.Put(nil)
+	if p.Active() != 0 || p.Available() != 4 || p.InUse() != 0 {
+		t.Fatal(p.StatsJSON())
+	}
+
+	r, err = p.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.Put(r)
+	if err := p.SetCapacity(1); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err = p.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.Put(r)
+	if calls != 3 || p.IdleReused() != 1 || p.InUse() != 0 {
+		t.Fatalf("factory calls: %d, pool: %s", calls, p.StatsJSON())
+	}
+
+	p.Close()
+	if len(closes) != 2 || closes[0] != 1 || closes[1] != 1 {
+		t.Fatalf("close counts: %v, want [1 1]", closes)
+	}
+
+	if _, err = p.Get(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Get after Close: %v, want %v", err, ErrClosed)
+	}
+}
+
+func TestExpandWhileShrinkWaitsForSessions(t *testing.T) {
+	ctx := context.Background()
+	p := NewResourcePool(func() (Resource, error) {
+		return closeCountResource(func() {}), nil
+	}, 2, 2, 0, 0)
+	t.Cleanup(p.Close)
+
+	for range 2 {
+		r, err := p.Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer p.Put(r)
+	}
+
+	shrunk := make(chan error, 1)
+	go func() { shrunk <- p.SetCapacity(1) }()
+	deadline := time.Now().Add(time.Second)
+	for p.Capacity() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("shrink did not begin")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	expanded := make(chan error, 1)
+	go func() { expanded <- p.SetCapacity(2) }()
+	for _, result := range []<-chan error{expanded, shrunk} {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("resize did not finish while resources remained borrowed")
+		}
+	}
+
+	if p.InUse() != 2 || p.Capacity() != 2 || p.Available() != 0 {
+		t.Fatal(p.StatsJSON())
 	}
 }

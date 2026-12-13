@@ -9,12 +9,12 @@ import (
 var benchmarkAttributeString string
 
 func BenchmarkAttributeSetString(b *testing.B) {
-	for _, size := range []int{32, 1024} {
+	for _, size := range []int{32, 64, 256, 1024, 1952} {
 		b.Run(fmt.Sprintf("Payload%d", size), func(b *testing.B) {
 			attributes := AttributeSet{
-				CkaLabel: {Type: CkaLabel, Value: []byte(strings.Repeat("a", size))},
-				CkaId:    {Type: CkaId, Value: []byte(strings.Repeat("b", 32))},
-				CkaValue: {Type: CkaValue, Value: []byte(strings.Repeat("s", size))},
+				CkaPublicKeyInfo: {Type: CkaPublicKeyInfo, Value: []byte(strings.Repeat("a", size))},
+				CkaId:            {Type: CkaId, Value: []byte(strings.Repeat("b", 32))},
+				CkaValue:         {Type: CkaValue, Value: []byte(strings.Repeat("s", size))},
 			}
 			b.ReportAllocs()
 			for b.Loop() {

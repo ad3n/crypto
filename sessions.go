@@ -194,6 +194,10 @@ func opResult[T any](v T, err error) (T, error) {
 // session perfectly usable, and recycling on those would just cost a C_OpenSession
 // per failed call.
 func sessionFatal(err error) bool {
+	if err == nil {
+		return false
+	}
+
 	if errors.Is(err, errOperationAbandoned) {
 		return true
 	}

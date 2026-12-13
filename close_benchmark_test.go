@@ -90,3 +90,23 @@ func BenchmarkCBCSessionContended(b *testing.B) {
 		wg.Wait()
 	}
 }
+
+func BenchmarkSessionBorrow(b *testing.B) {
+	config := os.Getenv("CRYPTO11_BENCH_CONFIG")
+	if config == "" {
+		b.Skip("CRYPTO11_BENCH_CONFIG is not set")
+	}
+
+	ctx, err := ConfigureFromFile(config)
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, ctx.Close()) })
+	useSession := func(*pkcs11Session) error { return nil }
+	require.NoError(b, ctx.withSession(useSession))
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := ctx.withSession(useSession); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

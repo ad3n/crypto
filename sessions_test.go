@@ -348,3 +348,49 @@ func TestIdleSessionsAreReused(t *testing.T) {
 	assert.Greater(t, afterMore.IdleReused, afterFirst.IdleReused,
 		"the reuse counter must have advanced")
 }
+
+func TestConfiguredSessionReuseAllocations(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxSessions = DefaultMaxSessions
+	cfg.PoolWaitTimeout = 0
+	ctx, err := Configure(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ctx.Close()) })
+
+	var first *pkcs11Session
+	require.NoError(t, ctx.withSession(func(session *pkcs11Session) error {
+		first = session
+		return nil
+	}))
+
+	useSession := func(session *pkcs11Session) error {
+		if session != first {
+			t.Fatal("the pool opened a second session during sequential reuse")
+		}
+
+		return nil
+	}
+	allocations := testing.AllocsPerRun(100, func() {
+		if err := ctx.withSession(useSession); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	contextAllocations := testing.AllocsPerRun(100, func() {
+		select {
+		case <-ctx.closeCtx.Done():
+			t.Fatal("context closed during borrowing")
+		default:
+		}
+
+		if ctx.closeCtx.Err() != nil {
+			t.Fatal("context canceled during borrowing")
+		}
+	})
+
+	require.Equal(t, contextAllocations, allocations)
+	stats := ctx.PoolStats()
+	require.EqualValues(t, 1, stats.Active)
+	require.Zero(t, stats.InUse)
+	require.Equal(t, stats.Capacity, stats.Available)
+}

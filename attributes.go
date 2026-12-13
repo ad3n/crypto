@@ -283,7 +283,12 @@ func (a AttributeSet) String() string {
 		remaining := value.Value
 		for len(remaining) > 0 {
 			n := min(len(remaining), len(encoded)/2)
-			hex.Encode(encoded[:], remaining[:n])
+			if useAttributeHexASM && n >= 64 {
+				encodeAttributeHex(encoded[:2*n], remaining[:n])
+			} else {
+				hex.Encode(encoded[:], remaining[:n])
+			}
+
 			result.Write(encoded[:2*n])
 			remaining = remaining[n:]
 		}

@@ -39,29 +39,34 @@ type Resource interface {
 	Close()
 }
 
-// ResourcePool allows you to use a pool of resources.
-type ResourcePool struct {
-	// stats
-	available  AtomicInt64
-	active     AtomicInt64
-	inUse      AtomicInt64
-	waitCount  AtomicInt64
-	waitTime   AtomicDuration
-	idleClosed AtomicInt64
-	idleReused AtomicInt64
+type (
+	// ResourcePool allows you to use a pool of resources.
+	ResourcePool struct {
+		// stats
+		available  AtomicInt64
+		active     AtomicInt64
+		inUse      AtomicInt64
+		waitCount  AtomicInt64
+		waitTime   AtomicDuration
+		idleClosed AtomicInt64
+		idleReused AtomicInt64
 
-	capacity    AtomicInt64
-	idleTimeout AtomicDuration
+		capacity    AtomicInt64
+		idleTimeout AtomicDuration
 
-	resources chan resourceWrapper
-	factory   Factory
-	idleTimer *Timer
-}
+		idle      chan resourceWrapper
+		empty     chan struct{}
+		factory   Factory
+		idleTimer *Timer
+		resizeMu  sync.Mutex
+		shrinking sync.WaitGroup
+	}
 
-type resourceWrapper struct {
-	resource Resource
-	timeUsed time.Time
-}
+	resourceWrapper struct {
+		resource Resource
+		timeUsed time.Time
+	}
+)
 
 // NewResourcePool creates a new ResourcePool pool.
 // capacity is the number of possible resources in the pool:
@@ -79,14 +84,15 @@ func NewResourcePool(factory Factory, capacity, maxCap int, idleTimeout time.Dur
 		panic(errors.New("invalid/out of range capacity"))
 	}
 	rp := &ResourcePool{
-		resources: make(chan resourceWrapper, maxCap),
-		factory:   factory,
+		idle:    make(chan resourceWrapper, maxCap),
+		empty:   make(chan struct{}, maxCap),
+		factory: factory,
 	}
 	rp.available.Set(int64(capacity))
 	rp.capacity.Set(int64(capacity))
 	rp.idleTimeout.Set(idleTimeout)
 	for i := 0; i < capacity; i++ {
-		rp.resources <- resourceWrapper{}
+		rp.empty <- struct{}{}
 	}
 
 	ctx, cancel := context.WithTimeout(context.TODO(), prefillTimeout)
@@ -147,28 +153,27 @@ func (rp *ResourcePool) IsClosed() (closed bool) {
 
 // closeIdleResources scans the pool for idle resources
 func (rp *ResourcePool) closeIdleResources() {
-	available := int(rp.Available())
 	idleTimeout := rp.IdleTimeout()
-
-	for i := 0; i < available; i++ {
+	for range len(rp.idle) {
 		var wrapper resourceWrapper
 		select {
-		case wrapper = <-rp.resources:
+		case w, ok := <-rp.idle:
+			if !ok {
+				return
+			}
+
+			wrapper = w
 		default:
-			// stop early if we don't get anything new from the pool
 			return
 		}
 
-		func() {
-			defer func() { rp.resources <- wrapper }()
+		if idleTimeout > 0 && time.Until(wrapper.timeUsed.Add(idleTimeout)) < 0 {
+			wrapper.resource.Close()
+			rp.idleClosed.Add(1)
+			rp.reopenResource(&wrapper)
+		}
 
-			if wrapper.resource != nil && idleTimeout > 0 && time.Until(wrapper.timeUsed.Add(idleTimeout)) < 0 {
-				wrapper.resource.Close()
-				rp.idleClosed.Add(1)
-				rp.reopenResource(&wrapper)
-			}
-		}()
-
+		rp.returnSlot(wrapper)
 	}
 }
 
@@ -191,96 +196,75 @@ func (rp *ResourcePool) get(ctx context.Context, reuseIdle bool) (resource Resou
 	default:
 	}
 
-	// Fetch
-	var wrapper resourceWrapper
-	var ok bool
-	select {
-	case wrapper, ok = <-rp.resources:
-	default:
-		startTime := time.Now()
-		select {
-		case wrapper, ok = <-rp.resources:
-		case <-ctx.Done():
-			return nil, ErrTimeout
-		}
-		rp.recordWait(startTime)
-	}
-	if !ok {
-		return nil, ErrClosed
+	var idle <-chan resourceWrapper
+	if reuseIdle {
+		idle = rp.idle
 	}
 
-	// The channel is FIFO and the pool is created full of empty entries, so a
-	// plain receive hands out the empty entries first: every request would open
-	// a fresh resource until the pool was full, even with idle resources queued
-	// behind them. Look for an already-open resource before falling back to the
-	// factory, so the number of resources open on the token tracks the
-	// concurrency actually in flight rather than the number of requests served.
-	if wrapper.resource == nil && reuseIdle {
-		wrapper = rp.takeIdle(wrapper)
+	wrapper, err := rp.takeSlot(ctx, idle)
+	if err != nil {
+		return nil, err
 	}
 
-	// Unwrap
 	if wrapper.resource == nil {
 		wrapper.resource, err = rp.factory()
 		if err != nil {
-			rp.resources <- resourceWrapper{}
+			rp.empty <- struct{}{}
 			return nil, err
 		}
+
 		rp.active.Add(1)
 	} else {
-		// The resource was already open, whether it came straight off the
-		// channel or was found by takeIdle.
 		rp.idleReused.Add(1)
 	}
+
 	rp.available.Add(-1)
 	rp.inUse.Add(1)
-	return wrapper.resource, err
+	return wrapper.resource, nil
 }
 
-// takeIdle looks behind the empty entry just taken from the channel for an
-// already-open resource, and returns it in place of that entry. The empty
-// entries it passes over are put back, so the pool's capacity is unchanged and
-// no resource is lost. If no open resource is found, the entry it was given is
-// returned unchanged and the caller opens a new one.
-//
-// The scan is bounded by the channel's capacity and stops as soon as the
-// channel is empty, so it cannot spin: each iteration either takes an entry
-// that is not put back until the scan ends, or finds the channel empty.
-func (rp *ResourcePool) takeIdle(empty resourceWrapper) resourceWrapper {
-	held := 0
-	var idle resourceWrapper
-	found := false
-
-	for i := 0; i < cap(rp.resources); i++ {
-		var candidate resourceWrapper
-		var ok bool
-		select {
-		case candidate, ok = <-rp.resources:
-		default:
-			ok = false
-		}
+func (rp *ResourcePool) takeSlot(ctx context.Context, idle <-chan resourceWrapper) (resourceWrapper, error) {
+	select {
+	case wrapper, ok := <-idle:
 		if !ok {
-			break
+			return resourceWrapper{}, ErrClosed
 		}
-		if candidate.resource != nil {
-			idle = candidate
-			found = true
-			break
-		}
-		held++
+
+		return wrapper, nil
+	default:
 	}
 
-	// Return everything we passed over, and the empty entry we started with if
-	// an open resource took its place. The channel has room for all of them:
-	// we removed held entries plus, when found, the idle one.
-	for range held {
-		rp.resources <- resourceWrapper{}
+	var wrapper resourceWrapper
+	var ok bool
+	select {
+	case wrapper, ok = <-idle:
+	case _, ok = <-rp.empty:
+	default:
+		start := time.Now()
+		select {
+		case wrapper, ok = <-idle:
+		case _, ok = <-rp.empty:
+		case <-ctx.Done():
+			rp.recordWait(start)
+			return resourceWrapper{}, ErrTimeout
+		}
+
+		rp.recordWait(start)
 	}
-	if found {
-		rp.resources <- empty
-		return idle
+
+	if !ok {
+		return resourceWrapper{}, ErrClosed
 	}
-	return empty
+
+	if wrapper.resource == nil {
+		select {
+		case wrapper = <-idle:
+			rp.empty <- struct{}{}
+		default:
+		}
+	}
+
+	return wrapper, nil
 }
 
 // Put will return a resource to the pool. For every successful Get,
@@ -297,13 +281,22 @@ func (rp *ResourcePool) Put(resource Resource) {
 	} else {
 		rp.reopenResource(&wrapper)
 	}
-	select {
-	case rp.resources <- wrapper:
-	default:
+	if rp.inUse.Add(-1) < 0 {
+		rp.inUse.Add(1)
 		panic(errors.New("attempt to Put into a full ResourcePool"))
 	}
-	rp.inUse.Add(-1)
+
+	rp.returnSlot(wrapper)
 	rp.available.Add(1)
+}
+
+func (rp *ResourcePool) returnSlot(wrapper resourceWrapper) {
+	if wrapper.resource == nil {
+		rp.empty <- struct{}{}
+		return
+	}
+
+	rp.idle <- wrapper
 }
 
 func (rp *ResourcePool) reopenResource(wrapper *resourceWrapper) {
@@ -323,44 +316,58 @@ func (rp *ResourcePool) reopenResource(wrapper *resourceWrapper) {
 // number of resources are returned to the pool.
 // A SetCapacity of 0 is equivalent to closing the ResourcePool.
 func (rp *ResourcePool) SetCapacity(capacity int) error {
-	if capacity < 0 || capacity > cap(rp.resources) {
+	if capacity < 0 || capacity > cap(rp.empty) {
 		return fmt.Errorf("capacity %d is out of range", capacity)
 	}
 
-	// Atomically swap new capacity with old, but only
-	// if old capacity is non-zero.
-	var oldcap int
-	for {
-		oldcap = int(rp.capacity.Get())
-		if oldcap == 0 {
-			return ErrClosed
-		}
-		if oldcap == capacity {
-			return nil
-		}
-		if rp.capacity.CompareAndSwap(int64(oldcap), int64(capacity)) {
-			break
-		}
+	rp.resizeMu.Lock()
+	oldcap := int(rp.capacity.Get())
+	if oldcap == 0 {
+		rp.resizeMu.Unlock()
+		return ErrClosed
 	}
 
-	if capacity < oldcap {
-		for i := 0; i < oldcap-capacity; i++ {
-			wrapper := <-rp.resources
-			if wrapper.resource != nil {
+	rp.capacity.Set(int64(capacity))
+	if capacity >= oldcap {
+		for range capacity - oldcap {
+			rp.empty <- struct{}{}
+			rp.available.Add(1)
+		}
+
+		rp.resizeMu.Unlock()
+		return nil
+	}
+
+	if capacity != 0 {
+		rp.shrinking.Add(1)
+		defer rp.shrinking.Done()
+	}
+
+	rp.resizeMu.Unlock()
+
+	for range oldcap - capacity {
+		select {
+		case <-rp.empty:
+		default:
+			select {
+			case <-rp.empty:
+			case wrapper := <-rp.idle:
 				wrapper.resource.Close()
 				rp.active.Add(-1)
 			}
-			rp.available.Add(-1)
 		}
-	} else {
-		for i := 0; i < capacity-oldcap; i++ {
-			rp.resources <- resourceWrapper{}
-			rp.available.Add(1)
-		}
+
+		rp.available.Add(-1)
 	}
-	if capacity == 0 {
-		close(rp.resources)
+
+	if capacity != 0 {
+		return nil
 	}
+
+	rp.shrinking.Wait()
+	close(rp.empty)
+	close(rp.idle)
+
 	return nil
 }
 
@@ -419,7 +426,7 @@ func (rp *ResourcePool) InUse() int64 {
 
 // MaxCap returns the max capacity.
 func (rp *ResourcePool) MaxCap() int64 {
-	return int64(cap(rp.resources))
+	return int64(cap(rp.empty))
 }
 
 // WaitCount returns the total number of waits.
