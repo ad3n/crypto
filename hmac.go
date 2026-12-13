@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"hash"
 	"runtime"
+	"sync"
+	"weak"
 
 	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 )
@@ -54,13 +56,15 @@ type KeyedHash interface {
 }
 
 type hmacImplementation struct {
+	mechDescription pkcs11.Mechanism
+	heldRef         weak.Pointer[hmacImplementation]
 	session         *pkcs11Session
 	key             *SecretKey
-	mechDescription pkcs11.Mechanism
 	result          []byte
 	size            int
 	blockSize       int
 	updates         uint64
+	sessMu          sync.Mutex
 	dead            bool
 }
 
@@ -118,9 +122,10 @@ var errInvalidMACLength = errors.New("invalid MAC length")
 // NewHMAC takes no session from the pool: the first Write, or Sum, takes one
 // and starts the signing operation, and Sum gives it back. An HMAC that is
 // never written to therefore costs nothing, and one dropped after a Write gives
-// its session back when the garbage collector finalizes it. A token-side
-// failure to start the operation, such as a key that may not sign, is reported
-// by that first Write or Sum, not by NewHMAC.
+// its session back when the garbage collector finalizes it, or when the Context
+// is closed, whichever comes first. A token-side failure to start the operation,
+// such as a key that may not sign, is reported by that first Write or Sum, not
+// by NewHMAC.
 //
 // Reset finishes any operation in progress and forgets the result; the next
 // Write or Sum starts a new operation. After Sum() is called no new data may
@@ -169,8 +174,8 @@ func (key *SecretKey) NewHMAC(mech int, length int) (hash.Hash, error) {
 var errHMACAbandoned = fmt.Errorf("crypto11: HMAC abandoned mid-operation: %w", pkcs11.Error(pkcs11.CKR_OPERATION_ACTIVE))
 
 // start takes a session from the pool and starts the signing operation on it.
-// From here until release, the HMAC holds the session and the Context's read
-// lock; a finalizer gives them back if the HMAC is dropped first.
+// From here until release, the HMAC holds the session and is registered on the
+// Context; releasing gives both back. Called with sessMu held.
 func (hi *hmacImplementation) start() error {
 	session, err := hi.key.context.getSession()
 	if err != nil {
@@ -183,6 +188,7 @@ func (hi *hmacImplementation) start() error {
 	hi.session = session
 	hi.updates = 0
 	runtime.SetFinalizer(hi, finalizeHMAC)
+	hi.heldRef = hi.key.context.heldHMACs.add(hi.key.context, hi)
 	return nil
 }
 
@@ -190,14 +196,24 @@ func (hi *hmacImplementation) start() error {
 // err, so that a session the token declared dead is discarded rather than
 // pooled. It is idempotent: a multi-part HMAC can fail at several points, and
 // returning the same session to the pool twice would hand it to two concurrent
-// callers.
+// callers. Called with sessMu held.
 func (hi *hmacImplementation) release(err error) {
 	if hi.session == nil {
 		return
 	}
 	runtime.SetFinalizer(hi, nil)
+	hi.key.context.heldHMACs.remove(hi.heldRef)
+	hi.heldRef = weak.Pointer[hmacImplementation]{}
 	hi.key.context.putSession(hi.session, err)
 	hi.session = nil
+}
+
+// closeHeldOp ends an operation still open on the HMAC, giving its session
+// back, as Context.Close needs and the finalizer does.
+func (hi *hmacImplementation) closeHeldOp() {
+	hi.sessMu.Lock()
+	defer hi.sessMu.Unlock()
+	hi.release(errHMACAbandoned)
 }
 
 // fail ends the operation after a step failed with err: the session goes back
@@ -211,10 +227,13 @@ func (hi *hmacImplementation) fail(err error) {
 // Write and Sum. It closes the session, which ends the signing operation. Like
 // finalizeBlockModeCloser it must never panic.
 func finalizeHMAC(hi *hmacImplementation) {
-	hi.release(errHMACAbandoned)
+	hi.closeHeldOp()
 }
 
 func (hi *hmacImplementation) Write(p []byte) (n int, err error) {
+	hi.sessMu.Lock()
+	defer hi.sessMu.Unlock()
+
 	if hi.result != nil {
 		if len(p) > 0 {
 			// Sum ended the operation on the token, so p cannot be added. A
@@ -250,6 +269,9 @@ func (hi *hmacImplementation) Write(p []byte) (n int, err error) {
 }
 
 func (hi *hmacImplementation) Sum(b []byte) []byte {
+	hi.sessMu.Lock()
+	defer hi.sessMu.Unlock()
+
 	if hi.result == nil {
 		if hi.dead {
 			// A previous step failed and released the session, so there is no result.
@@ -277,7 +299,7 @@ func (hi *hmacImplementation) finish() ([]byte, error) {
 		}
 	}
 	if hi.updates == 0 {
-		// http://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/os/pkcs11-base-v2.40-os.html#_Toc322855304
+		// https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html#_Toc322855304
 		// We must ensure that C_SignUpdate is called _at least once_.
 		if err := operationError(hi.session.ctx.SignUpdate(hi.session.handle, []byte{})); err != nil {
 			hi.fail(err)
@@ -315,6 +337,9 @@ func checkMACLength(result []byte, size int) error {
 // Reset finishes any operation in progress and forgets the result. The next
 // Write or Sum starts a new operation on a session taken then.
 func (hi *hmacImplementation) Reset() {
+	hi.sessMu.Lock()
+	defer hi.sessMu.Unlock()
+
 	if hi.session != nil {
 		// A multi-part operation is still open on the session: finalize it so
 		// the session goes back to the pool without a dangling C_SignInit. Its

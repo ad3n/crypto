@@ -1,7 +1,170 @@
+<!--
+SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
+SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+SPDX-License-Identifier: MIT
+-->
+
 # Changelog
 
 All notable changes to crypto11 are documented in this file. For the full commit-level history see
 [GitHub Releases](https://github.com/eclipse-keypont/crypto11/releases).
+
+## v2.0.3 — pkcs11-go v1.6.2, REUSE compliance and a Debian repack check
+
+### Added
+
+- **`make precommit`: one command for every check CI runs.** Build, vet, test, lint,
+  `govulncheck`, `gosec`, `reuse` and two generated-file drift checks, in the order that fails
+  fastest; `make precommit-full` adds `repack-check`. `make hooks` installs a pre-commit hook
+  through `core.hooksPath`, so the hook is the committed file in `.githooks/` rather than a copy in
+  `.git/hooks`, and it steps aside while git rewrites history (`rebase --exec`, cherry-pick, merge)
+  because those commits were checked when they were written. A "green locally" that skips a check
+  is how a red pull request gets opened; the gate exists so that phrase has a fixed meaning.
+
+  Two of the checks are drift guards rather than builds: `check-tidy` regenerates `go.mod`/`go.sum`
+  into a scratch copy and compares, and `check-notices` (`scripts/check-notices.sh`) verifies that
+  `NOTICE.md` lists every imported module at the version the graph resolves and nothing stale — it
+  needs no tool beyond the `go` command, because `go-licenses` cannot run on go1.27.4 or later (it
+  treats the standard library's `weak` package as fatal for carrying no module information).
+  `make notices` still regenerates the file and remains the point where the licence column, a
+  human judgement, is decided. The same check runs in the REUSE workflow, so the drift cannot reach
+  a tag.
+
+- **The `Makefile` pins the toolchain from `.go-version`,** the same file CI's `setup-go` reads, and
+  exports `GOTOOLCHAIN` so every target uses it. `govulncheck`'s standard-library findings are
+  derived from the toolchain in use: run under a different Go, the same commit can pass or fail.
+
+- **REUSE 3.3 compliance.** Every file now declares its copyright holder and licence with
+  `SPDX-FileCopyrightText` and `SPDX-License-Identifier` tags, the licence texts live in
+  `LICENSES/` (`MIT.txt` for the original code, `Apache-2.0.txt` for the vendored `internal/pool`),
+  and the three files that cannot carry a comment header — `go.sum`, `crypto11.config.json.template`
+  and `go-licenses.tpl` — are declared in `REUSE.toml`. `make reuse` lints it and also fails if
+  `LICENSES/MIT.txt` drifts from `LICENSE` or `LICENSES/Apache-2.0.txt` from
+  `internal/pool/LICENSE`; a REUSE workflow runs it on every push and pull request, and the release
+  pipeline gates a tag on it, so a published source archive cannot carry an unlicensed file.
+  This is the metadata a downstream package derives its machine-readable copyright file from — the
+  first half of what `pkcs11-go` v1.6.x does for Debian packaging.
+- **`make repack-check`, and a CI job that runs it.** crypto11's cgo comes from `pkcs11-go`, whose
+  vendored OASIS headers are not modifiable and so are not in Debian `main`; the package there
+  builds a repacked dependency with the headers removed, its system-header mode unconditional and
+  its constants regenerated from NSS's `pkcs11t.h`. The new target replays that recipe on the
+  version named in `go.mod`, points crypto11 at it with a `replace`, and runs `vet`, `build` and
+  `test`, so the build a distribution performs is the build CI checks. It then compares the
+  regenerated constants with the committed ones: since `pkcs11-go` v1.6.0 those are byte-identical
+  whichever header set produced them, and a difference means the repacked dependency exports a
+  different API from the one this module builds against. The
+  [Repack check](./.github/workflows/repack.yml) workflow runs it in a `debian:sid` container, and
+  the release pipeline gates a tag on it. `README.md` gains the packaging section this belongs to.
+- **`.gitattributes` `export-ignore` rules** for `.github/`, `.claude/`, `.vscode/` and `drafts/`, so
+  the released source archive is the module and its documentation rather than CI configuration.
+
+### Changed
+
+- **The build and test toolchain is go1.27.5**, up from go1.27.4, for
+  [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038): excessive memory consumption from unused
+  JSON errors while decoding in `encoding/json`, which `crypto11.loadConfigFromFile` and
+  `tools/sbom-licences` both reach. `govulncheck` fails the build on an unfixed standard-library
+  advisory, and this one was published after the previous release candidate was cut.
+
+- **The minimum Go version is now 1.24**, down from 1.25. The `go` directive in `go.mod` is the
+  floor a consumer's build honours, so it decides which Go releases can use crypto11 at all; the
+  library itself only ever needed 1.24, for `weak` and `crypto/mlkem`. The 1.25 requirement came
+  from `sync.WaitGroup.Go` in two tests, now written as `Add`/`Done`. Nothing in the public API
+  changed. CI pins the lower bound with a `1.24.x` leg, so the floor cannot drift back up
+  unnoticed.
+
+### Fixed
+
+- **`go build ./...` in the `archlinux` CI container no longer fails with `error obtaining VCS
+  status: exit status 128`.** `go` stamps VCS metadata into binaries — and only into binaries —
+  so the step only started talking to git when this repository gained its first `main` package,
+  `tools/sbom-licences`; `go vet ./...` never stamps, which is why it passed in the same job. The
+  workspace is bind-mounted into the container and owned by another user, so git refuses to read it.
+  The bootstrap step now marks `$GITHUB_WORKSPACE` as a safe directory.
+
+- **The published SBOM now declares the right licences for both components.** `cyclonedx-gomod`
+  reports what it can see: it read `LICENSE` and reported `pkcs11-go` as MIT-only, missing the three
+  OASIS PKCS #11 headers that module vendors under `LicenseRef-OASIS-IPR-Policy`; and for crypto11
+  itself it reached `internal/pool/LICENSE` and labelled the module Apache-2.0, when the module is
+  MIT and only that vendored directory is Apache-2.0. `make sbom` now runs
+  [`tools/sbom-licences`](./tools/sbom-licences) after the scan, which adds a *declared* `licenses`
+  list to both components — `MIT`, `Apache-2.0` for crypto11; `MIT`,
+  `LicenseRef-OASIS-IPR-Policy` for the dependency — leaving detection in `evidence` as what the
+  tool saw. The entries are structured, one object per licence with an SPDX `id` or a `name`, the
+  schema's “list of licenses” form rather than a single expression string; the output validates
+  against `bom-1.6.schema.json`. The release workflow calls `make sbom` instead of repeating the
+  tool's flags, and the step rewrites only when something is missing, so byte-reproducibility is
+  unchanged.
+
+- **`make notices` no longer produces a [`NOTICE.md`](./NOTICE.md) that fails `reuse lint`.** The
+  SPDX block now lives in the `go-licenses.tpl` template body, so regenerating the file keeps it.
+  Editing the generated output alone would have lost it on the next run.
+
+## v2.0.2 — pkcs11-go v1.4.2, 32-bit builds and an architecture matrix
+
+### Fixed
+
+- The module builds on 32-bit targets (`linux/386`, `linux/arm`), and so does its
+  test binary. The minimum requirement is now
+  [`pkcs11-go` v1.4.2](https://github.com/eclipse-keypont/pkcs11-go/releases/tag/v1.4.2),
+  which fixed four `CK_ULONG`-to-`size_t` conversions in its cgo shim that fail to
+  compile under ILP32 only (`pkcs11-go#58`). Two tests passed a vendor constant
+  larger than `math.MaxInt32` to an `int` parameter — `CryptoUser` and
+  `CKM_VENDOR_DEFINED` — which a 32-bit compiler rejects; they now go through a
+  `uint32` variable, so the same paths run on every width.
+- `NOTICE.md` points at the `pkcs11-go` v1.4.2 licence URL.
+
+### Changed
+
+- CI builds `linux/386` (and runs the unit tests on it), `linux/arm` (armv7),
+  `linux/arm64`, `linux/riscv64` and `linux/s390x` (big-endian), and vets and
+  builds on both the Apple silicon and the Intel macOS image. The 386 tests run
+  against a 32-bit SoftHSMv2 from apt: a 32-bit test binary cannot load the 64-bit
+  module the amd64 job builds.
+
+### Known limitation on 32-bit targets
+
+- `Config.UserType` and the `mech` parameter of `SecretKey.NewHMAC` are `int`, so
+  values above `math.MaxInt32` — `CryptoUser` (`0x80000001`) and
+  `CKM_VENDOR_DEFINED` (`0x80000000`) — cannot be written as plain constants
+  there. Widening those parameters to `uint` would change the API; callers that
+  need them on a 32-bit target can convert through a `uint32` variable.
+
+## v2.0.1 — pkcs11-go v1.4.1, a Close that returns without a collector run, and a checked encapsulator ciphertext
+
+### Fixed
+
+- **`Context.Close` no longer waits for a garbage collection.** An HMAC and a CBC block mode take a
+  pooled session when their operation starts — an HMAC at its first `Write`, a block mode at
+  construction — and give it back from `Sum`, `Reset`, `Close`, or from the finalizer that releases
+  them if the caller does none of those. `Close` waits for every session to be returned, so that
+  finalizer was the only thing that could ever complete it: an object dropped mid-operation left
+  `Close` parked, and nothing allocates while it is parked, so nothing made the collector run. It
+  was still blocked after five seconds with the default collector and with `GOGC=off`, and returned
+  at once when a `runtime.GC()` was forced first. Outstanding HMACs and block modes are now
+  registered on the `Context` when they take their session and removed when they give it back, and
+  `Close` ends them — which gives their sessions back — before it waits. The registry holds them
+  weakly, so the finalizer still runs in a process that stays open, where it remains the only
+  release a dropped object gets. This completes the v2.0.0 fix that made `NewHMAC` take its session
+  at the first `Write` instead of at construction: that stopped a dropped HMAC from holding a
+  session for as long as the process ran, but left shutdown to the collector. A session the token
+  declares dead while `Close` is draining the pool is no longer replaced either: opening one for it
+  would be work against a module about to be unloaded, so it is handed back to the pool, which
+  closes it with the rest.
+- **`MLKEMKeyPair.Encapsulator().Encapsulate` now checks the length of the ciphertext the token
+  returns.** Both `Encapsulate` entry points validate a ciphertext against the length FIPS 203
+  fixes for the key's parameter set, and the public-key view `Encapsulator()` returns had no
+  parameter set: it passed a literal zero, which `checkMLKEMCiphertext` reads as "unknown parameter
+  set, leave the length to the token". A module answering with a ciphertext of the wrong length was
+  therefore refused through `MLKEMKeyPair.Encapsulate` and accepted through `Encapsulator()`. The
+  parameter set now travels with the encapsulator, so both entry points validate identically.
+
+### Changed
+
+- **`pkcs11-go` moved to v1.4.1.** That patch release refuses a module path containing a NUL byte
+  in `cryptoki.New` — the string reaching the dynamic loader is now the string that was validated —
+  and applies `cAttributes`' overflow guard to `GetAttributeValue`'s `CK_ATTRIBUTE` array size. No
+  API change to adopt; `go.mod`, `go.sum` and the `NOTICE.md` link follow the tag.
 
 ## v2.0.0 — pkcs11-go, PKCS#11 v3.2, ML-KEM, ML-DSA and a security-hardening pass
 

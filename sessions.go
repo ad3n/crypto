@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
+	"weak"
 
 	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
 
@@ -47,12 +49,118 @@ func (c *Context) withSession(f func(session *pkcs11Session) error) (err error) 
 func (c *Context) putSession(session *pkcs11Session, err error) {
 	defer c.endOp()
 	if sessionFatal(err) {
+		if c.shuttingDown() {
+			c.pool.Put(session)
+			return
+		}
+
 		session.Close()
 		// A nil resource tells the pool to open a fresh session in its place.
 		c.pool.Put(nil)
 		return
 	}
 	c.pool.Put(session)
+}
+
+// shuttingDown reports whether Close has begun. It is read from paths that hold
+// no lock of the Context's, and never while opsMu is held.
+func (c *Context) shuttingDown() bool {
+	c.opsMu.Lock()
+	defer c.opsMu.Unlock()
+	return c.closing
+}
+
+// opHolderRegistry records the objects of one type that hold a pooled session across calls: an HMAC
+// from its first Write until Sum, a CBC block mode from construction until it is closed.
+//
+// The Context keeps a weak reference to each, never a strong one. A strong reference would keep the
+// object alive, so the finalizer that gives its session back — the backstop for a process that stays
+// open — would never run, and every dropped HMAC would strand a session until Close. It holds end, a
+// method value rather than a closure, for the same reason: a closure over the object would capture
+// it.
+type opHolderRegistry[T any] struct {
+	objects map[weak.Pointer[T]]struct{}
+
+	// end ends the operation an object still holds, giving its session back.
+	end func(*T)
+	mu  sync.Mutex
+}
+
+// add records obj as holding a session until it releases it.
+func (r *opHolderRegistry[T]) add(c *Context, obj *T) weak.Pointer[T] {
+	ref := weak.Make(obj)
+	r.mu.Lock()
+	if r.objects == nil {
+		r.objects = make(map[weak.Pointer[T]]struct{})
+	}
+
+	r.objects[ref] = struct{}{}
+	r.mu.Unlock()
+
+	c.opsMu.Lock()
+	if c.closing {
+		c.opsEpoch++
+		c.opsCond.Signal()
+	}
+
+	c.opsMu.Unlock()
+
+	return ref
+}
+
+func (r *opHolderRegistry[T]) remove(ref weak.Pointer[T]) {
+	r.mu.Lock()
+	delete(r.objects, ref)
+	r.mu.Unlock()
+}
+
+// closeAll ends every operation still open, and forgets the objects the collector has taken. The
+// objects are collected and the lock released before any is ended: ending an operation removes its
+// object from the registry, and it runs token calls, which must not happen under the lock.
+func (r *opHolderRegistry[T]) closeAll() {
+	r.mu.Lock()
+	live := make([]*T, 0, len(r.objects))
+	for ref := range r.objects {
+		if obj := ref.Value(); obj != nil {
+			live = append(live, obj)
+		} else {
+			delete(r.objects, ref)
+		}
+	}
+	r.mu.Unlock()
+	for _, obj := range live {
+		r.end(obj)
+	}
+}
+
+// closeHeldOps ends every operation a stateful object still holds, giving its session back to the
+// pool. It is what turns an object the caller has dropped mid-operation from something Close waits
+// on until the garbage collector finalizes it into something Close ends now.
+func (c *Context) closeHeldOps() {
+	c.heldHMACs.closeAll()
+	c.heldBlockModes.closeAll()
+}
+
+// waitForOps ends the operations a stateful object still holds and waits for
+// every operation in flight to finish. It loops because an operation counted
+// before closing was set can register its object after a sweep has passed: only
+// the count reaching zero proves there is nothing left to end. The epoch
+// records registrations that overlap a sweep or wake Close after it sleeps.
+func (c *Context) waitForOps() {
+	c.opsMu.Lock()
+	for c.activeOps != 0 {
+		epoch := c.opsEpoch
+		c.opsMu.Unlock()
+
+		c.closeHeldOps()
+
+		c.opsMu.Lock()
+		if c.activeOps != 0 && c.opsEpoch == epoch {
+			c.opsCond.Wait()
+		}
+	}
+
+	c.opsMu.Unlock()
 }
 
 // errOperationAbandoned marks the error of a token operation, run after its C_*Init, that did not
@@ -159,13 +267,18 @@ func (c *Context) beginOp() error {
 	if c.closing || c.closed.Get() {
 		return errContextClosing
 	}
-	c.activeOps.Add(1)
+	c.activeOps++
 	return nil
 }
 
-// endOp ends an operation counted by beginOp.
+// endOp ends an operation counted by beginOp and wakes Close when the last one ends.
 func (c *Context) endOp() {
-	c.activeOps.Done()
+	c.opsMu.Lock()
+	defer c.opsMu.Unlock()
+	c.activeOps--
+	if c.activeOps == 0 && c.opsCond != nil {
+		c.opsCond.Signal()
+	}
 }
 
 // getSession retrieves a session from the pool, respecting the timeout defined in the Context config.
@@ -200,7 +313,13 @@ func (c *Context) getSession() (*pkcs11Session, error) {
 		return nil, err
 	}
 
-	return resource.(*pkcs11Session), nil
+	session := resource.(*pkcs11Session)
+	if c.closeCtx != nil && c.closeCtx.Err() != nil {
+		c.putSession(session, nil)
+		return nil, errContextClosing
+	}
+
+	return session, nil
 }
 
 // PoolStats is a snapshot of a Context's session pool counters, as returned by
