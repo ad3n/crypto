@@ -3,6 +3,7 @@ package crypto11
 import (
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	pkcs11 "github.com/eclipse-keypont/pkcs11-go/cryptoki"
@@ -83,4 +84,49 @@ func BenchmarkLookupAttributes(b *testing.B) {
 			}
 		}
 	})
+	b.Run("ByIDLabel", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			key, err := ctx.FindKey(id, id)
+			if err != nil || key == nil {
+				b.Fatalf("lookup: %v", err)
+			}
+		}
+	})
+	b.Run("Contended", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var workers sync.WaitGroup
+			for range 4 {
+				workers.Go(func() {
+					key, err := ctx.FindKeyWithAttributes(attributes)
+					if err != nil || key == nil {
+						b.Errorf("lookup: %v", err)
+					}
+				})
+			}
+
+			workers.Wait()
+		}
+	})
+}
+
+func BenchmarkSecretKeyTemplate(b *testing.B) {
+	id := make([]byte, 50)
+	attrs := AttributeSet{
+		CkaId:      pkcs11.NewAttribute(CkaId, id),
+		CkaLabel:   pkcs11.NewAttribute(CkaLabel, id),
+		CkaKeyType: pkcs11.NewAttribute(CkaKeyType, pkcs11.CKK_AES),
+		CkaToken:   pkcs11.NewAttribute(CkaToken, true),
+	}
+	var session pkcs11Session
+	var scratch [8]*Attribute
+	session.secretKeyTemplate(scratch[:0], attrs, true)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(session.secretKeyTemplate(scratch[:0], attrs, true)) != 6 {
+			b.Fatal("incomplete template")
+		}
+	}
 }

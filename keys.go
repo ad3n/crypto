@@ -79,18 +79,22 @@ func findKeysWithAttributes(session *pkcs11Session, template []*pkcs11.Attribute
 		}
 	}()
 
-	newhandles, err := session.ctx.FindObjects(session.handle, maxHandlePerFind)
-	if err != nil {
-		return nil, err
-	}
-
-	for len(newhandles) > 0 {
-		handles = append(handles, newhandles...)
-
-		newhandles, err = session.ctx.FindObjects(session.handle, maxHandlePerFind)
+	for {
+		batch, err := session.ctx.FindObjects(session.handle, maxHandlePerFind)
 		if err != nil {
 			return nil, err
 		}
+
+		if len(batch) == 0 {
+			break
+		}
+
+		if handles == nil {
+			handles = batch
+			continue
+		}
+
+		handles = append(handles, batch...)
 	}
 
 	return handles, nil
@@ -505,19 +509,7 @@ func (c *Context) FindKey(id []byte, label []byte) (*SecretKey, error) {
 		return nil, errors.New("id and label cannot both be empty")
 	}
 
-	attributes := NewAttributeSet()
-	if len(id) > 0 {
-		if err := attributes.Set(pkcs11.CKA_ID, id); err != nil {
-			return nil, err
-		}
-	}
-	if len(label) > 0 {
-		if err := attributes.Set(pkcs11.CKA_LABEL, label); err != nil {
-			return nil, err
-		}
-	}
-
-	result, err := c.FindKeysWithAttributes(attributes)
+	result, err := c.findSecretKeysByIDAndLabel(id, label)
 	if err != nil {
 		return nil, err
 	}
@@ -537,19 +529,17 @@ func (c *Context) FindKeys(id []byte, label []byte) (key []*SecretKey, err error
 		return nil, errors.New("id and label cannot both be empty")
 	}
 
-	attributes := NewAttributeSet()
+	return c.findSecretKeysByIDAndLabel(id, label)
+}
 
+func (c *Context) findSecretKeysByIDAndLabel(id, label []byte) ([]*SecretKey, error) {
+	attributes := NewAttributeSet()
 	if len(id) > 0 {
-		err = attributes.Set(pkcs11.CKA_ID, id)
-		if err != nil {
-			return nil, err
-		}
+		attributes[CkaId] = &Attribute{Type: CkaId, Value: id}
 	}
+
 	if len(label) > 0 {
-		err = attributes.Set(pkcs11.CKA_LABEL, label)
-		if err != nil {
-			return nil, err
-		}
+		attributes[CkaLabel] = &Attribute{Type: CkaLabel, Value: label}
 	}
 
 	return c.FindKeysWithAttributes(attributes)
@@ -569,6 +559,33 @@ func (c *Context) FindKeyWithAttributes(attributes AttributeSet) (*SecretKey, er
 	return onlyMatch(result, "key with attributes=%v", attributes)
 }
 
+func (s *pkcs11Session) secretKeyTemplate(dst []*Attribute, attributes AttributeSet, private bool) []*Attribute {
+	if s.secretClass == nil {
+		s.secretClass = pkcs11.NewAttribute(CkaClass, pkcs11.CKO_SECRET_KEY)
+	}
+
+	byType := make(AttributeSet, len(attributes)+2)
+	for _, attribute := range attributes {
+		byType[attribute.Type] = attribute
+	}
+
+	byType[CkaClass] = s.secretClass
+	if _, explicit := byType[CkaPrivate]; private && !explicit {
+		if s.privateTrue == nil {
+			s.privateTrue = pkcs11.NewAttribute(CkaPrivate, true)
+		}
+
+		byType[CkaPrivate] = s.privateTrue
+	}
+
+	dst = slices.Grow(dst, len(byType))
+	for _, attribute := range byType {
+		dst = append(dst, attribute)
+	}
+
+	return dst
+}
+
 // FindKeysWithAttributes retrieves previously created symmetric keys, or a nil slice if none can be found.
 // Keys of a type this package has no Cipher for are skipped.
 func (c *Context) FindKeysWithAttributes(attributes AttributeSet) ([]*SecretKey, error) {
@@ -583,25 +600,8 @@ func (c *Context) FindKeysWithAttributes(attributes AttributeSet) ([]*SecretKey,
 	}
 
 	err := c.withSession(func(session *pkcs11Session) error {
-		privAttributes := make(AttributeSet, len(attributes)+2)
-		for _, attribute := range attributes {
-			privAttributes[attribute.Type] = attribute
-		}
-
-		err := privAttributes.Set(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY)
-		if err != nil {
-			return err
-		}
-
-		if err := c.requirePrivateObject(privAttributes); err != nil {
-			return err
-		}
-
-		template := make([]*Attribute, 0, len(privAttributes))
-		for _, attribute := range privAttributes {
-			template = append(template, attribute)
-		}
-
+		var scratch [8]*Attribute
+		template := session.secretKeyTemplate(scratch[:0], attributes, c.defaultPrivate())
 		privHandles, err := findKeysWithAttributes(session, template)
 		if err != nil {
 			return err

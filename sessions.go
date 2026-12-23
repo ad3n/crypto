@@ -19,8 +19,9 @@ import (
 
 // pkcs11Session wraps a PKCS#11 session handle so we can use it in a resource pool.
 type pkcs11Session struct {
-	ctx    *pkcs11.Ctx
-	handle pkcs11.SessionHandle
+	ctx                      *pkcs11.Ctx
+	secretClass, privateTrue *pkcs11.Attribute
+	handle                   pkcs11.SessionHandle
 }
 
 // Close is required to satisfy the pools.Resource interface. It closes the session, but swallows any
@@ -255,7 +256,7 @@ func (c *Context) withPersistentSession(f func(session *pkcs11Session) error) er
 	defer c.endOp()
 	c.persistentMu.Lock()
 	defer c.persistentMu.Unlock()
-	return f(&pkcs11Session{c.ctx.Ctx, c.persistentSession})
+	return f(&pkcs11Session{ctx: c.ctx.Ctx, handle: c.persistentSession})
 }
 
 // errContextClosing is returned to an operation that starts, or waits for a pooled session, once
@@ -443,7 +444,7 @@ func (c *Context) resourcePoolFactoryFunc() (pool.Resource, error) {
 		_ = c.ctx.CloseSession(session)
 		return nil, err
 	}
-	return &pkcs11Session{c.ctx.Ctx, session}, nil
+	return &pkcs11Session{ctx: c.ctx.Ctx, handle: session}, nil
 }
 
 // checkNewSession checks a session the pool has just opened: the slot must still hold the token

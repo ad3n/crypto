@@ -23,3 +23,15 @@ func BenchmarkAttributeSetString(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkAttributeSetStringID(b *testing.B) {
+	for _, size := range []int{31, 32, 33, 47, 48, 63, 64} {
+		b.Run(fmt.Sprintf("ID%d", size), func(b *testing.B) {
+			attrs := AttributeSet{CkaId: {Type: CkaId, Value: []byte(strings.Repeat("i", size))}}
+			b.ReportAllocs()
+			for b.Loop() {
+				benchmarkAttributeString = attrs.String()
+			}
+		})
+	}
+}

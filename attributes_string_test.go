@@ -11,7 +11,7 @@ import (
 )
 
 func TestAttributeStringCompatibility(t *testing.T) {
-	for _, size := range []int{0, 1, 15, 16, 17, 63, 64, 65, 79, 80, 81, 255, 256, 257, 319, 320, 321, 1024, 65536} {
+	for _, size := range []int{0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80, 81, 255, 256, 257, 319, 320, 321, 1024, 65536} {
 		for _, kind := range []uint{CkaLabel, CkaValue, pkcs11.CKA_VENDOR_DEFINED, 0x7ffffffe} {
 			t.Run(fmt.Sprintf("%x/%d", kind, size), func(t *testing.T) {
 				input := make([]byte, size+1)[1:]
