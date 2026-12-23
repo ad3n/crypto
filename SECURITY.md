@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 SPDX-License-Identifier: MIT
 -->
 
@@ -76,14 +76,11 @@ CVE where one is warranted. Reporters are credited by name unless you ask us not
 
 ## Supported versions
 
-| Version                                           | Supported                                     |
-|---------------------------------------------------|-----------------------------------------------|
-| `v2.x` (`github.com/eclipse-keypont/crypto11/v2`) | Yes — active development                      |
-| `v1.x` (`github.com/ThalesGroup/crypto11`)        | Security fixes only, at maintainer discretion |
-| Anything older                                    | No                                            |
-
-Fixes land on `master` first and ship in the next tagged release. If you need a patch backported to
-a v1 line, say so in your report — it is not automatic.
+`github.com/eclipse-keypont/crypto11/v2` is the supported line. Fixes land on `master` first and
+ship in the next tagged release; there is no long-term-support branch, so there is nothing to
+backport by default. If a report also affects the v1 module
+(`github.com/ThalesGroup/crypto11`), say so in it — a backport is agreed case by case, from the
+severity and the fix, and is not automatic.
 
 ## Scope
 
@@ -119,7 +116,7 @@ cryptographic operation, including:
 
 Every tagged release ships a keyless cosign signature, a CycloneDX SBOM and SLSA3 build provenance.
 If you need to confirm that the source you are running is what we published, see
-[Verifying release artifacts](./README.md#verifying-release-artifacts) in the README.
+[Verifying a release](./docs/releasing.md#verifying-a-release).
 
 ## Security posture
 

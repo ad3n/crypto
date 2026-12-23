@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 SPDX-License-Identifier: MIT
 -->
 
@@ -103,7 +103,7 @@ New files carry the same SPDX header the existing sources use:
 
 ```go
 // SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-// SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+// SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 // SPDX-License-Identifier: MIT
 ```
 
@@ -138,8 +138,10 @@ actually shorten the diagnosis are:
 
 ## Development environment
 
-- **Go** — the version in [`.go-version`](./.go-version) (currently 1.27.5). CI builds against it;
-  older toolchains may work but aren't tested.
+- **Go** — two versions, on purpose. The **minimum** is the `go` directive in [`go.mod`](./go.mod)
+  (currently 1.24), and CI builds and tests it on every push. The **recommended** toolchain is
+  [`.go-version`](./.go-version) (currently 1.27.5), which the `Makefile` pins for linting, scanning
+  and releases. ML-DSA needs Go 1.27 or later; on an older Go those functions do not exist.
 - **A PKCS#11 token** — optional for a first build, required for meaningful test coverage. See
   [Testing against a token](#testing-against-a-token).
 - **Linters and scanners** — optional. Each `make` target that needs one (`lint`, `govulncheck`,
@@ -225,8 +227,8 @@ interrupted run leaks nothing. `PKCS11_PIN` overrides the default `1234` user PI
 and HMAC are unsupported by SoftHSMv3 and skip automatically.
 
 Other tokens (AWS CloudHSM, SoftHSM2, nCipher nShield, TPMs) and the `CRYPTO11_SKIP` flags for
-mechanisms a token doesn't implement are documented in the README's
-[Testing Guidance](./README.md#testing-guidance). **Say in your pull request which token(s) you
+mechanisms a token doesn't implement are documented in
+[docs/testing.md](./docs/testing.md). **Say in your pull request which token(s) you
 tested against** — reviewers can't infer it, and it's the difference between "the tests pass" and
 "the tests pass on hardware that supports this mechanism".
 
@@ -252,7 +254,7 @@ Configuration resolves in three layers, later winning: compiled-in defaults, the
 JSON file (`crypto11.config.json.local`, `crypto11.config.json`, or `CRYPTO11_CONFIG_FILE`), then
 environment variables. Two families, by design: **`PKCS11_*` says which token to talk to**,
 **`CRYPTO11_*` controls how the harness behaves** — follow that split when adding a variable. The
-full table is in the README's [Test configuration](./README.md#test-configuration).
+full table is in [docs/testing.md](./docs/testing.md#test-configuration).
 
 Three things that catch people:
 
@@ -265,7 +267,7 @@ Three things that catch people:
   `TestMain` calls `C_InitToken` to provision its ephemeral tokens. `SOFTHSM2_CONF` confines that to
   a temp directory; CloudHSM, nShield or a TPM would be initialised in place. Select the token you
   already have with `PKCS11_TOKEN_LABEL` — see
-  [Ephemeral tokens](./README.md#ephemeral-tokens-and-when-not-to-create-them).
+  [Ephemeral tokens](./docs/testing.md#ephemeral-tokens-and-when-not-to-create-them).
 - **Never commit a module path or a PIN**, in a config, a fixture, a workflow or a doc example. A
   reviewer seeing `/home/<someone>/...` in a diff should treat it as a defect. Only the two
   `*.template` files, which hold placeholders, are tracked; `.env`, `crypto11.config.json` and every
@@ -353,7 +355,8 @@ issues or upstream pull requests by URL.
 4. Update [`CHANGELOG.md`](./CHANGELOG.md) for any user-visible change (new API, behaviour change,
    bug fix a user could have hit), under the appropriate heading. Internal refactors and test-only
    changes don't need an entry.
-5. Update the README if you change installation, configuration or testing procedure.
+5. Update the README or the matching file under [`docs/`](./docs) if you change installation,
+   configuration, packaging or a testing procedure.
 6. Make sure every commit is **signed and signed off** (`git commit -s -S`) and that CI is green.
 
 Draft pull requests are welcome for work in progress — mark them as drafts so reviewers know not to

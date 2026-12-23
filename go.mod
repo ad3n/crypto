@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-// SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+// SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 // SPDX-License-Identifier: MIT
 
 module github.com/ad3n/crypto/v2
@@ -7,7 +7,7 @@ module github.com/ad3n/crypto/v2
 go 1.27
 
 require (
-	github.com/eclipse-keypont/pkcs11-go v1.6.2
+	github.com/eclipse-keypont/pkcs11-go v1.6.3
 	github.com/stretchr/testify v1.12.1
 )
 

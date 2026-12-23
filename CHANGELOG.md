@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 SPDX-License-Identifier: MIT
 -->
 
@@ -8,6 +8,85 @@ SPDX-License-Identifier: MIT
 
 All notable changes to crypto11 are documented in this file. For the full commit-level history see
 [GitHub Releases](https://github.com/eclipse-keypont/crypto11/releases).
+
+## v2.0.4 — pkcs11-go v1.6.3
+
+### Added
+
+- `make reuse` now runs [`scripts/check-copyright.sh`](./scripts/check-copyright.sh), which fails when
+  a copyright notice is not one of the holders crypto11 uses, or when a file that can carry the Eclipse
+  KeyPont holder does not. `reuse lint` is satisfied by any holder, so on its own it cannot see a
+  notice that drifted to `©`, that lost its tag form, or that says "maintainers" where the project says
+  "Contributors" — and that phrasing is what a downstream `debian/copyright` quotes.
+- Compiled examples in [`example_test.go`](./example_test.go): configure with `PinFunc`, generate an
+  RSA key pair on the token and sign, AES-GCM through `NewGCM`, and `FindKeyPair` for the path where
+  the key is provisioned out of band. They carry no `// Output:` comment, so `go test` compiles them
+  and does not run them — each needs a token, and a clean clone has none — while pkg.go.dev renders
+  them next to the API, where they cannot drift from it.
+
+### Changed
+
+- `github.com/eclipse-keypont/pkcs11-go` moved to
+  [`v1.6.3`](https://github.com/eclipse-keypont/pkcs11-go/releases/tag/v1.6.3). It fixes the loader
+  reading a function list as a `CK_FUNCTION_LIST_3_2` whenever it reported 3.2 *or later*: a module
+  whose default interface was 3.3 or 4.0 had every call, the common 2.x entry points included, sent
+  through a layout nothing guarantees starts with the 3.2 one. A list is now used as 3.2 only when it
+  reports exactly 3.2, `C_GetInterfaceList` is tried after `C_GetInterface("PKCS 11", {3, 2})` and the
+  default interface, and a module offering only a newer interface reports `SupportsV32() == false`.
+  No Go API change for crypto11: the `cryptoki` and `p11` packages are unchanged. `NOTICE.md` is
+  regenerated because its licence URL embeds the module version.
+- One copyright holder, worded one way: `2026 The Eclipse Foundation KeyPont project maintainers` →
+  `2026 Contributors to the Eclipse KeyPont project`, across 110 SPDX tags, `LICENSE`,
+  `LICENSES/MIT.txt`, the `REUSE.toml` annotations, the `debian/copyright` sample in the README and
+  the "Modified by" line in `internal/pool/atomic.go`. "Contributors" because every author of a file
+  holds copyright in it, maintainer or not; the holder names the Eclipse KeyPont umbrella rather than
+  this repository, so a distribution packaging the `pkcs11-go` → `crypto11` → `gose` chain reports
+  one holder instead of one per repository. The `Copyright (c) …` form stays only in the licence
+  files, where the MIT text needs it. Thales and Google notices are untouched: crypto11 carries work
+  from before the contribution to the Eclipse Foundation and work since, and both are real holders
+  (eclipse-keypont/pkcs11-go#80).
+- `.go-version` is declared in [`REUSE.toml`](./REUSE.toml) with `go.sum`, the config template and
+  `go-licenses.tpl`, so no `.license` sidecar remains: one mechanism covers every file whose own
+  tooling cannot carry a comment.
+
+- The README is a front page again, 819 → 265 lines. The depth moved into `docs/` as
+  [`testing.md`](./docs/testing.md) (the harness, the `PKCS11_*`/`CRYPTO11_*` table and the
+  SoftHSMv3, SoftHSM2, AWS CloudHSM, nCipher nShield and TPM recipes),
+  [`packaging.md`](./docs/packaging.md) (`debian/copyright` and the `pkcs11-go` repack a
+  distribution needs), [`releasing.md`](./docs/releasing.md) (what a release ships, how to verify it
+  and the SBOM) and [`licensing.md`](./docs/licensing.md) (REUSE and the two copyright eras). Each is
+  its README section moved out unchanged and linked from a new Documentation table; the anchor
+  references in `CONTRIBUTING.md` and `SECURITY.md` follow, and `make notices` now points its
+  packaging paragraph at `docs/packaging.md` instead of a README section that no longer exists.
+  The two places in code that pointed at a README section follow: the `check-copyright.sh` failure
+  message naming "Who is named, and why some headers carry two holder lines", and the `setup_test.go`
+  comment naming the manual token setup.
+- The Makefile target table lives only in `CONTRIBUTING.md`, which had the complete one: the
+  README's copy was missing `vet`, `fuzz`, `govulncheck`, `gosec` and `sbom`.
+- `docs/releasing.md` no longer lists `github.com/pkg/errors` in the SBOM's dependency graph — it was
+  dropped in v2.0.0 — and the SBOM reproducibility paragraph is one sentence instead of a fragment
+  ending in a colon.
+
+### Fixed
+
+- Documentation that had drifted from the tree. The README claimed Go 1.25 as the minimum and cited
+  the `go` directive as its source, while `go.mod` says 1.24 and CI builds the 1.24 floor on every
+  push; `CONTRIBUTING.md` said CI only built the `.go-version` toolchain. Both now state the two
+  versions the project actually keeps: `go.mod` is the minimum, `.go-version` the recommended one
+  used for linting, scanning and releases.
+- Links to `golang.org/pkg` and `godoc.org` point at `pkg.go.dev`, which has been their target for
+  years.
+- The README's "unit test on one file" recipe hand-listed 16 source files and had fallen behind the
+  tree (no `ed25519.go`, `mldsa.go`, `mlkem_kdf.go`, `pairing.go` or `templates.go`), and the
+  limitation advising one test file at a time described a harness that `TestMain`'s ephemeral tokens
+  replaced. Selecting a test is now plain `go test -run`.
+- `SECURITY.md` promised that v1 (`github.com/ThalesGroup/crypto11`) would receive security fixes "at
+  maintainer discretion" while the paragraph under it said a backport is not automatic. It is one
+  statement now: v2 is the supported line, fixes ship in the next tag, a v1 backport is agreed case
+  by case.
+- The README's `# Vulnerability check` section is gone. It pasted a `govulncheck` transcript that
+  described an older tree than the reader's — the package and module counts move with every
+  dependency bump — and `SECURITY.md` §Security posture already names the scans that gate a push.
 
 ## v2.0.3 — pkcs11-go v1.6.2, REUSE compliance and a Debian repack check
 

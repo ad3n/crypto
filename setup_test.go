@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Thales Group and the crypto11 Contributors
-// SPDX-FileCopyrightText: 2026 The Eclipse Foundation KeyPont project maintainers
+// SPDX-FileCopyrightText: 2026 Contributors to the Eclipse KeyPont project
 // SPDX-License-Identifier: MIT
 
 package crypto11
@@ -26,7 +26,7 @@ import (
 //     and nothing is written into the working tree.
 //   - PKCS11_MODULE not set — falls back to whatever resolveTestConfig finds:
 //     a git-ignored local config file, or the PKCS11_* variables
-//     (the manual setup described in README.md).
+//     (the manual setup described in docs/testing.md).
 //
 // Provisioning calls C_InitToken, which is destructive on a token that is not
 // a throwaway. SOFTHSM2_CONF confines SoftHSM to a temp directory, but a module
